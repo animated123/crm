@@ -22,7 +22,13 @@ let lastPolledAt: string | null = null;
 let lastPollError: string | null = null;
 let imapBusy = false;
 
-export const ATTACHMENTS_DIR = path.resolve(process.cwd(), 'data', 'attachments');
+const BASE_DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : process.env.VERCEL
+    ? path.join('/tmp', 'fieldgrid-data')
+    : path.resolve(process.cwd(), 'data');
+
+export const ATTACHMENTS_DIR = path.resolve(BASE_DATA_DIR, 'attachments');
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 
 export function getHelpdeskEmailAddress(): string {
@@ -193,14 +199,19 @@ export function verifyAndParseResendWebhook(
 }
 
 function getHeaderCaseInsensitive(
-  headers: Record<string, string> | null | undefined,
+  headers: Record<string, unknown> | null | undefined,
   name: string,
 ): string {
   if (!headers) return '';
   const target = name.toLowerCase();
   for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === target && typeof v === 'string') {
-      return v;
+    if (k.toLowerCase() === target) {
+      if (Array.isArray(v)) {
+        return v.map((item) => String(item || '')).join(' ').trim();
+      }
+      if (typeof v === 'string') {
+        return v;
+      }
     }
   }
   return '';
@@ -556,9 +567,12 @@ export async function processInboundEmail(
       ),
     );
 
-  const messageId =
-    (input.messageId || '').trim() ||
-    `<fg-${Date.now()}-${crypto.randomBytes(4).toString('hex')}@${helpdeskDomain}>`;
+  const rawMsgId = (input.messageId || '').trim();
+  const messageId = rawMsgId
+    ? rawMsgId.startsWith('<') && rawMsgId.endsWith('>')
+      ? rawMsgId
+      : `<${rawMsgId.replace(/^<|>$/g, '')}>`
+    : `<fg-${Date.now()}-${crypto.randomBytes(4).toString('hex')}@${helpdeskDomain}>`;
 
   const inReplyIds = extractMessageIds(input.inReplyTo);
   const refIds = extractMessageIds(input.references);
@@ -612,18 +626,25 @@ export async function processInboundEmail(
   // ── Thread Consolidation Step (b): In-Reply-To / References headers ───────
   if (!matchedTicket && allReplyRefIds.length > 0) {
     for (const refId of allReplyRefIds) {
+      const bareRefId = refId.replace(/^<|>$/g, '');
       const msgHit = db
         .prepare(
-          `SELECT ticket_id FROM ticket_messages WHERE message_id_header = ? LIMIT 1`,
+          `SELECT ticket_id FROM ticket_messages
+           WHERE message_id_header = ? OR TRIM(message_id_header, '<>') = ?
+           LIMIT 1`,
         )
-        .get(refId) as { ticket_id: number } | undefined;
+        .get(refId, bareRefId) as { ticket_id: number } | undefined;
 
       const tktId =
         msgHit?.ticket_id ||
         (
           db
-            .prepare(`SELECT id FROM tickets WHERE external_message_id = ? LIMIT 1`)
-            .get(refId) as { id: number } | undefined
+            .prepare(
+              `SELECT id FROM tickets
+               WHERE external_message_id = ? OR TRIM(external_message_id, '<>') = ?
+               LIMIT 1`,
+            )
+            .get(refId, bareRefId) as { id: number } | undefined
         )?.id;
 
       if (tktId) {
@@ -860,12 +881,13 @@ export async function processInboundEmail(
 
     const insTicket = db
       .prepare(
-        `INSERT INTO tickets (ticket_number, ticket_code, external_message_id, client_id, site_id, asset_id, amc_contract_id, title, description, category, priority, status, assigned_tech_id, sla_cutoff_at, sla_warning_sent, sla_breach_sent, created_by, created_at, updated_at, completed_at)
-         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 'New', NULL, ?, 0, 0, ?, ?, ?, NULL)`,
+        `INSERT INTO tickets (ticket_number, ticket_code, requester_email, external_message_id, client_id, site_id, asset_id, amc_contract_id, title, description, category, priority, status, assigned_tech_id, sla_cutoff_at, sla_warning_sent, sla_breach_sent, created_by, created_at, updated_at, completed_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 'New', NULL, ?, 0, 0, ?, ?, ?, NULL)`,
       )
       .run(
         ticketCode,
         ticketCode,
+        fromEmail,
         messageId,
         clientId,
         site.id,

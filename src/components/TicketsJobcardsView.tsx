@@ -177,6 +177,7 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
         body: JSON.stringify({
           body_text: replyBody.trim(),
           is_internal: !isClient && replyIsInternal,
+          direction: !isClient && replyIsInternal ? 'internal_note' : undefined,
         }),
       });
       setReplyBody('');
@@ -699,6 +700,14 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                           <span className="font-mono">{detailData.ticket.asset_name}</span>
                         </>
                       )}
+                      {(detailData.ticket.requester_email || detailData.ticket.client_email) && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono text-[11px] text-slate-500">
+                            Requester: {detailData.ticket.requester_email || detailData.ticket.client_email}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
                   <button
@@ -1092,8 +1101,9 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                       Unified Conversation Thread ({detailData.messages.length})
                     </h4>
                     <span className="font-mono text-[11px] text-slate-500">
-                      Reply-To: support+
-                      {detailData.ticket.ticket_code || detailData.ticket.ticket_number}@codexict.co.ke
+                      Reply-To:{' '}
+                      {detailData.ticket.reply_to_address ||
+                        `support+${detailData.ticket.ticket_code || detailData.ticket.ticket_number}@codexict.co.ke`}
                     </span>
                   </div>
 
@@ -1104,7 +1114,8 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                   ) : (
                     <div className="space-y-3">
                       {detailData.messages.map((msg) => {
-                        const isInternalNote = msg.is_internal === 1;
+                        const isInternalNote =
+                          msg.direction === 'internal_note' || msg.is_internal === 1;
                         const isInbound = msg.direction === 'inbound';
                         const hasQuotedDiff =
                           Boolean(msg.body_text) &&
@@ -1293,7 +1304,7 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                           ? 'Write an internal technician handoff or diagnostic note...'
                           : isClient
                             ? 'Reply to the support engineer on this ticket...'
-                            : `Reply to ${detailData.ticket.client_email || 'client'} (preserves In-Reply-To & References headers)...`
+                            : `Reply to ${detailData.ticket.requester_email || detailData.ticket.client_email || 'client'} (preserves In-Reply-To & References headers)...`
                       }
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                     />
@@ -1304,7 +1315,7 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                           ? 'Your reply notifies the assigned technician immediately.'
                           : replyIsInternal
                             ? 'Logged on internal thread & timeline only.'
-                            : `Reply-To set to support+${detailData.ticket.ticket_code || detailData.ticket.ticket_number}@codexict.co.ke`}
+                            : `Reply-To set to ${detailData.ticket.reply_to_address || `support+${detailData.ticket.ticket_code || detailData.ticket.ticket_number}@codexict.co.ke`}`}
                       </span>
                       <button
                         type="submit"

@@ -3,7 +3,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : process.env.VERCEL
+    ? path.join('/tmp', 'fieldgrid-data')
+    : path.resolve(process.cwd(), 'data');
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
@@ -246,7 +250,8 @@ export function initDatabase(): void {
     CREATE TABLE IF NOT EXISTS tickets (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ticket_number TEXT NOT NULL UNIQUE,
-      ticket_code TEXT,
+      ticket_code TEXT UNIQUE,
+      requester_email TEXT NOT NULL DEFAULT '',
       external_message_id TEXT,
       client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
       site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
@@ -341,7 +346,7 @@ export function initDatabase(): void {
     CREATE TABLE IF NOT EXISTS ticket_messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
-      direction TEXT NOT NULL CHECK(direction IN ('inbound', 'outbound')),
+      direction TEXT NOT NULL CHECK(direction IN ('inbound', 'outbound', 'internal_note')),
       is_internal INTEGER NOT NULL DEFAULT 0,
       sender_email TEXT NOT NULL DEFAULT '',
       sender_name TEXT NOT NULL DEFAULT '',
@@ -361,8 +366,42 @@ export function initDatabase(): void {
   if (!colNames.has('ticket_code')) {
     db.exec('ALTER TABLE tickets ADD COLUMN ticket_code TEXT;');
   }
+  if (!colNames.has('requester_email')) {
+    db.exec("ALTER TABLE tickets ADD COLUMN requester_email TEXT NOT NULL DEFAULT '';");
+  }
   if (!colNames.has('external_message_id')) {
     db.exec('ALTER TABLE tickets ADD COLUMN external_message_id TEXT;');
+  }
+
+  // Migrate ticket_messages CHECK constraint if existing table lacks 'internal_note'
+  const tmDef = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ticket_messages'")
+    .get() as { sql: string } | undefined;
+  if (tmDef && !tmDef.sql.includes("'internal_note'")) {
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      CREATE TABLE ticket_messages_v2 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        direction TEXT NOT NULL CHECK(direction IN ('inbound', 'outbound', 'internal_note')),
+        is_internal INTEGER NOT NULL DEFAULT 0,
+        sender_email TEXT NOT NULL DEFAULT '',
+        sender_name TEXT NOT NULL DEFAULT '',
+        subject TEXT NOT NULL DEFAULT '',
+        body_text TEXT NOT NULL DEFAULT '',
+        stripped_reply_text TEXT NOT NULL DEFAULT '',
+        message_id_header TEXT NOT NULL DEFAULT '',
+        in_reply_to_header TEXT NOT NULL DEFAULT '',
+        attachments_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO ticket_messages_v2 (id, ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
+      SELECT id, ticket_id, CASE WHEN is_internal = 1 THEN 'internal_note' ELSE direction END, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at
+      FROM ticket_messages;
+      DROP TABLE ticket_messages;
+      ALTER TABLE ticket_messages_v2 RENAME TO ticket_messages;
+      PRAGMA foreign_keys = ON;
+    `);
   }
 
   const countRow = db.prepare('SELECT COUNT(*) as cnt FROM users').get() as { cnt: number };
@@ -370,7 +409,7 @@ export function initDatabase(): void {
     seedDatabase();
   }
 
-  // Ensure every ticket has a unique TKT-10XX ticket_code
+  // Ensure every ticket has a unique TKT-10XX ticket_code and requester_email
   const missingCodeRows = db
     .prepare("SELECT id, ticket_number FROM tickets WHERE ticket_code IS NULL OR ticket_code = '' ORDER BY id ASC")
     .all() as Array<{ id: number; ticket_number: string }>;
@@ -380,6 +419,17 @@ export function initDatabase(): void {
       : `TKT-${1000 + row.id}`;
     db.prepare('UPDATE tickets SET ticket_code = ? WHERE id = ?').run(code, row.id);
   }
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_ticket_code ON tickets(ticket_code) WHERE ticket_code IS NOT NULL;',
+  );
+  db.exec(`
+    UPDATE tickets
+    SET requester_email = COALESCE(
+      (SELECT email FROM clients WHERE clients.id = tickets.client_id),
+      ''
+    )
+    WHERE requester_email IS NULL OR requester_email = '';
+  `);
 
   const inboundCount = db.prepare('SELECT COUNT(*) as cnt FROM inbound_emails').get() as {
     cnt: number;

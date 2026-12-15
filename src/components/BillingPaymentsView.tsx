@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Check, CreditCard, FileText, Plus, Printer, Trash2, Webhook, X } from 'lucide-react';
-import { apiFetch, formatCurrency, formatDateOnly } from '../lib/api.ts';
+import { apiFetch, formatCurrency, formatDateOnly, resolveApiUrl } from '../lib/api.ts';
 import type {
   ClientRecord,
   CommercialLineItem,
@@ -211,7 +211,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
     if (!gatewayModalInvoice || !gwSession) return;
     setSaving(true);
     try {
-      const resp = await fetch('/api/payments/webhook', {
+      const resp = await fetch(resolveApiUrl('/api/payments/webhook'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

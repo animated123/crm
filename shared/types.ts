@@ -240,7 +240,9 @@ export interface TicketRecord {
   id: number;
   ticket_number: string;
   ticket_code?: string;
+  requester_email?: string;
   external_message_id?: string | null;
+  reply_to_address?: string;
   client_id: number;
   site_id: number;
   asset_id: number | null;
@@ -355,7 +357,7 @@ export interface TicketMessageAttachment {
 export interface TicketMessageRecord {
   id: number;
   ticket_id: number;
-  direction: 'inbound' | 'outbound';
+  direction: 'inbound' | 'outbound' | 'internal_note';
   is_internal: number;
   sender_email: string;
   sender_name: string;

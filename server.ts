@@ -2,29 +2,15 @@ import 'dotenv/config';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
-import { initDatabase } from './server/db.ts';
-import { createApiRouter } from './server/routes.ts';
+import { createExpressApp } from './server/app.ts';
 import { setupRealtimeWebSocket } from './server/realtime.ts';
 import { checkSlaCutoffsAndNotify } from './server/services/emailService.ts';
 import { pollImapHelpdeskInbox } from './server/services/inboundEmailService.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT || 3000);
 
 async function startServer(): Promise<void> {
-  initDatabase();
-
-  const app = express();
-  app.set('trust proxy', true);
-  app.use(
-    express.json({
-      limit: '8mb',
-      verify: (req, _res, buf) => {
-        (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
-      },
-    }),
-  );
-
-  app.use('/api', createApiRouter());
+  const app = createExpressApp();
 
   const httpServer = http.createServer(app);
   setupRealtimeWebSocket(httpServer);

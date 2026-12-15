@@ -10,7 +10,7 @@ import {
   UserCog,
   X,
 } from 'lucide-react';
-import { apiFetch, getAuthToken, switchDemoRole } from './lib/api.ts';
+import { apiFetch, getAuthToken, getWebSocketUrl, switchDemoRole } from './lib/api.ts';
 import { AuthModal } from './components/AuthModal.tsx';
 import { OverviewView } from './components/OverviewView.tsx';
 import { TicketsJobcardsView } from './components/TicketsJobcardsView.tsx';
@@ -48,6 +48,7 @@ export default function App() {
   const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [apiError, setApiError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Domain state
@@ -140,46 +141,51 @@ export default function App() {
     await Promise.all(requests);
   }, []);
 
+  const bootstrapSession = useCallback(async () => {
+    setLoading(true);
+    setApiError(null);
+    try {
+      const res = await switchDemoRole('Admin');
+      setUser(res.user);
+      await loadWorkspaceData(res.user);
+    } catch (err) {
+      setApiError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to reach FieldGrid backend API.',
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [loadWorkspaceData]);
+
   // Bootstrap initial Admin demo session in memory
   useEffect(() => {
-    let cancelled = false;
-    async function init() {
-      setLoading(true);
-      try {
-        const res = await switchDemoRole('Admin');
-        if (!cancelled) {
-          setUser(res.user);
-          await loadWorkspaceData(res.user);
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    void init();
-    return () => {
-      cancelled = true;
-    };
-  }, [loadWorkspaceData]);
+    void bootstrapSession();
+  }, [bootstrapSession]);
 
   // Authenticated WebSocket listener for real-time updates
   useEffect(() => {
     const token = getAuthToken();
     if (!user || !token) return;
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(getWebSocketUrl(token));
+      wsRef.current = ws;
 
-    ws.onopen = () => setWsConnected(true);
-    ws.onclose = () => setWsConnected(false);
-    ws.onerror = () => setWsConnected(false);
-    ws.onmessage = () => {
-      void loadWorkspaceData(user);
-    };
+      ws.onopen = () => setWsConnected(true);
+      ws.onclose = () => setWsConnected(false);
+      ws.onerror = () => setWsConnected(false);
+      ws.onmessage = () => {
+        void loadWorkspaceData(user);
+      };
+    } catch {
+      setWsConnected(false);
+    }
 
     return () => {
-      ws.close();
+      if (ws) ws.close();
       wsRef.current = null;
     };
   }, [user, loadWorkspaceData]);
@@ -410,10 +416,35 @@ export default function App() {
         </header>
 
         <main className="mx-auto w-full max-w-[1400px] flex-1 p-5 lg:p-8">
-          {loading || !user ? (
+          {loading ? (
             <div className="space-y-4">
               <div className="h-24 animate-pulse rounded-xl border border-slate-200 bg-white" />
               <div className="h-80 animate-pulse rounded-xl border border-slate-200 bg-white" />
+            </div>
+          ) : !user ? (
+            <div className="mx-auto max-w-xl rounded-xl border border-red-200 bg-white p-6">
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                Backend API Unavailable
+              </h2>
+              <p className="mt-2 text-xs leading-relaxed text-slate-600">
+                {apiError || 'Unable to connect to the FieldGrid backend API.'}
+              </p>
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void bootstrapSession()}
+                  className="rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800"
+                >
+                  Retry Connection
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Open Sign-In Dialog
+                </button>
+              </div>
             </div>
           ) : (
             <>

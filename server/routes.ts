@@ -127,10 +127,16 @@ function hydrateTicketMessage(row: Record<string, unknown>): TicketMessageRecord
   } catch {
     attachments = [];
   }
+  const resolvedDirection =
+    row.direction === 'internal_note' || Number(row.is_internal || 0) === 1
+      ? 'internal_note'
+      : row.direction === 'inbound'
+        ? 'inbound'
+        : 'outbound';
   return {
     id: Number(row.id),
     ticket_id: Number(row.ticket_id),
-    direction: row.direction === 'inbound' ? 'inbound' : 'outbound',
+    direction: resolvedDirection,
     is_internal: Number(row.is_internal || 0),
     sender_email: String(row.sender_email || ''),
     sender_name: String(row.sender_name || ''),
@@ -1512,14 +1518,16 @@ export function createApiRouter(): Router {
 
     const messagesSql =
       req.user!.role === 'Client'
-        ? `SELECT * FROM ticket_messages WHERE ticket_id = ? AND is_internal = 0 ORDER BY id ASC`
+        ? `SELECT * FROM ticket_messages WHERE ticket_id = ? AND is_internal = 0 AND direction != 'internal_note' ORDER BY id ASC`
         : `SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY id ASC`;
     const rawMessages = db.prepare(messagesSql).all(id) as Array<Record<string, unknown>>;
     const messages = rawMessages.map(hydrateTicketMessage);
 
+    const codeLabel = String(ticket.ticket_code || ticket.ticket_number);
     res.json({
       ticket: {
         ...ticket,
+        reply_to_address: buildReplyToAddress(codeLabel),
         is_overdue: computeTicketOverdue(String(ticket.status), String(ticket.sla_cutoff_at)),
       },
       jobcard: hydrateJobcard(jcRow),
@@ -1547,7 +1555,7 @@ export function createApiRouter(): Router {
 
     const msgSql =
       req.user!.role === 'Client'
-        ? 'SELECT attachments_json FROM ticket_messages WHERE ticket_id = ? AND is_internal = 0'
+        ? `SELECT attachments_json FROM ticket_messages WHERE ticket_id = ? AND is_internal = 0 AND direction != 'internal_note'`
         : 'SELECT attachments_json FROM ticket_messages WHERE ticket_id = ?';
     const msgRows = db.prepare(msgSql).all(ticketId) as Array<{ attachments_json: string }>;
 
@@ -1622,18 +1630,26 @@ export function createApiRouter(): Router {
     const now = new Date().toISOString();
     const helpdeskDomain = getHelpdeskDomain();
 
+    const requesterEmail =
+      user.role === 'Client'
+        ? user.email.toLowerCase()
+        : String(req.body?.requester_email || client.email || '')
+            .trim()
+            .toLowerCase();
+
     const created = runInTransaction(() => {
       const ticketCode = getNextTicketCode();
       const initialMsgId = `<ticket-${ticketCode.toLowerCase()}-${crypto.randomBytes(4).toString('hex')}@${helpdeskDomain}>`;
 
       const ins = db
         .prepare(
-          `INSERT INTO tickets (ticket_number, ticket_code, external_message_id, client_id, site_id, asset_id, amc_contract_id, title, description, category, priority, status, assigned_tech_id, sla_cutoff_at, sla_warning_sent, sla_breach_sent, created_by, created_at, updated_at, completed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, NULL)`,
+          `INSERT INTO tickets (ticket_number, ticket_code, requester_email, external_message_id, client_id, site_id, asset_id, amc_contract_id, title, description, category, priority, status, assigned_tech_id, sla_cutoff_at, sla_warning_sent, sla_breach_sent, created_by, created_at, updated_at, completed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, NULL)`,
         )
         .run(
           ticketCode,
           ticketCode,
+          requesterEmail,
           initialMsgId,
           effectiveClientId,
           Number(site_id),
@@ -1720,10 +1736,11 @@ export function createApiRouter(): Router {
     const ackSubject = `[${created.ticketCode}] ${created.jobcardNumber ? 'Jobcard Scheduled' : 'Ticket Logged'} — ${title}`;
     const ackBody = `Ticket ${created.ticketCode} (${title}) has been logged for ${client.name}. SLA Cutoff Deadline: ${cutoffIso}.${created.jobcardNumber ? ` Linked Jobcard: ${created.jobcardNumber}.` : ''} Reply directly to ${replyToAddr} to update this thread.`;
 
-    await dispatchTicketNotification({
+    const ackSendResult = await dispatchTicketNotification({
       ticketId: created.ticketId,
+      ticketCode: created.ticketCode,
       clientId: effectiveClientId,
-      recipientEmail: client.email,
+      recipientEmail: requesterEmail,
       recipientName: client.contact_person || client.name,
       eventType: created.jobcardNumber ? 'JOBCARD_SCHEDULED' : 'TICKET_CREATED',
       subject: ackSubject,
@@ -1733,6 +1750,20 @@ export function createApiRouter(): Router {
       inReplyTo: created.initialMsgId,
       references: [created.initialMsgId],
     });
+
+    db.prepare(
+      `INSERT INTO ticket_messages (ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
+       VALUES (?, 'outbound', 0, ?, 'FieldGrid Support Desk', ?, ?, ?, ?, ?, '[]', ?)`,
+    ).run(
+      created.ticketId,
+      replyToAddr,
+      ackSubject,
+      ackBody,
+      ackBody,
+      ackSendResult.message_id_header,
+      created.initialMsgId,
+      new Date().toISOString(),
+    );
 
     broadcastEvent('ticket:updated', { ticketId: created.ticketId, action: 'created' }, effectiveClientId);
     res.status(201).json({
@@ -1746,7 +1777,8 @@ export function createApiRouter(): Router {
     const ticketId = Number(req.params.id);
     const user = req.user!;
     const rawBody = String(req.body?.body_text || '').trim();
-    const requestedInternal = Boolean(req.body?.is_internal);
+    const requestedInternal =
+      Boolean(req.body?.is_internal) || req.body?.direction === 'internal_note';
     const customSubject = String(req.body?.subject || '').trim();
 
     if (!rawBody) {
@@ -1764,6 +1796,7 @@ export function createApiRouter(): Router {
           id: number;
           ticket_number: string;
           ticket_code: string | null;
+          requester_email: string;
           client_id: number;
           title: string;
           status: string;
@@ -1785,7 +1818,11 @@ export function createApiRouter(): Router {
     }
 
     const isInternal = user.role === 'Client' ? false : requestedInternal;
-    const direction: 'inbound' | 'outbound' = user.role === 'Client' ? 'inbound' : 'outbound';
+    const direction: 'inbound' | 'outbound' | 'internal_note' = isInternal
+      ? 'internal_note'
+      : user.role === 'Client'
+        ? 'inbound'
+        : 'outbound';
     const codeLabel = ticket.ticket_code || ticket.ticket_number;
     const helpdeskDomain = getHelpdeskDomain();
     const replyToAddr = buildReplyToAddress(codeLabel);
@@ -1848,6 +1885,7 @@ export function createApiRouter(): Router {
           if (tech) {
             await dispatchTicketNotification({
               ticketId,
+              ticketCode: codeLabel,
               clientId: ticket.client_id,
               recipientEmail: tech.email,
               recipientName: tech.name,
@@ -1864,8 +1902,9 @@ export function createApiRouter(): Router {
       } else {
         await dispatchTicketNotification({
           ticketId,
+          ticketCode: codeLabel,
           clientId: ticket.client_id,
-          recipientEmail: ticket.client_email,
+          recipientEmail: ticket.requester_email || ticket.client_email,
           recipientName: ticket.client_contact || ticket.client_name,
           eventType: 'TICKET_AGENT_REPLY',
           subject: subjectLine,
@@ -1897,6 +1936,7 @@ export function createApiRouter(): Router {
             id: number;
             ticket_number: string;
             ticket_code: string | null;
+            requester_email: string;
             client_id: number;
             title: string;
             status: string;
@@ -1933,8 +1973,16 @@ export function createApiRouter(): Router {
       const replyToAddr = buildReplyToAddress(codeLabel);
       const threadHeaders = getTicketThreadHeaders(id);
       const statusMsgId = `<status-${id}-${Date.now()}@${helpdeskDomain}>`;
-      const statusSubject = `[${codeLabel}] Status Updated: ${nextStatus} — ${existing.title}`;
-      const statusBody = `Ticket ${codeLabel} (${existing.title}) is now '${nextStatus}'. Priority: ${nextPriority}. SLA Cutoff: ${nextCutoff}.`;
+      const linkedJc = db
+        .prepare('SELECT work_summary, hours_logged FROM jobcards WHERE ticket_id = ?')
+        .get(id) as { work_summary?: string; hours_logged?: number } | undefined;
+      const isTicketCompletion = nextStatus === 'Completed' || nextStatus === 'Closed';
+      const statusSubject = isTicketCompletion
+        ? `[${codeLabel}] Ticket ${nextStatus} — ${existing.title}`
+        : `[${codeLabel}] Status Updated: ${nextStatus} — ${existing.title}`;
+      const statusBody = isTicketCompletion
+        ? `Ticket ${codeLabel} (${existing.title}) has been marked '${nextStatus}' at ${now}. Work summary: ${linkedJc?.work_summary?.trim() || 'Service resolved and verified.'}${linkedJc?.hours_logged ? ` Hours logged: ${linkedJc.hours_logged}.` : ''} Reply directly to ${replyToAddr} if further assistance is needed.`
+        : `Ticket ${codeLabel} (${existing.title}) is now '${nextStatus}'. Priority: ${nextPriority}. SLA Cutoff: ${nextCutoff}. Reply directly to ${replyToAddr} to update this thread.`;
 
       runInTransaction(() => {
         db.prepare(
@@ -2011,8 +2059,9 @@ export function createApiRouter(): Router {
         nextStatus === 'Completed' ? 'TICKET_COMPLETED' : 'TICKET_STATUS_UPDATED';
       await dispatchTicketNotification({
         ticketId: id,
+        ticketCode: codeLabel,
         clientId: existing.client_id,
-        recipientEmail: existing.client_email,
+        recipientEmail: existing.requester_email || existing.client_email,
         recipientName: existing.client_contact || existing.client_name,
         eventType,
         subject: statusSubject,
@@ -2063,7 +2112,7 @@ export function createApiRouter(): Router {
       const id = Number(req.params.id);
       const jc = db
         .prepare(
-          `SELECT j.*, t.id as ticket_id, t.ticket_number, t.ticket_code, t.title as ticket_title, t.client_id, t.amc_contract_id,
+          `SELECT j.*, t.id as ticket_id, t.ticket_number, t.ticket_code, t.requester_email, t.title as ticket_title, t.client_id, t.amc_contract_id,
              c.email as client_email, c.contact_person as client_contact, c.name as client_name
            FROM jobcards j
            JOIN tickets t ON t.id = j.ticket_id
@@ -2077,6 +2126,7 @@ export function createApiRouter(): Router {
             ticket_id: number;
             ticket_number: string;
             ticket_code: string | null;
+            requester_email: string;
             ticket_title: string;
             client_id: number;
             amc_contract_id: number | null;
@@ -2223,8 +2273,9 @@ export function createApiRouter(): Router {
 
       await dispatchTicketNotification({
         ticketId: jc.ticket_id,
+        ticketCode: codeLabel,
         clientId: jc.client_id,
-        recipientEmail: jc.client_email,
+        recipientEmail: jc.requester_email || jc.client_email,
         recipientName: jc.client_contact || jc.client_name,
         eventType: isCompletion ? 'TICKET_COMPLETED' : 'JOBCARD_PROGRESS',
         subject: jcSubject,

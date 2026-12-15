@@ -2,6 +2,30 @@ import type { UserAccount, UserRole } from '../../shared/types.ts';
 
 let memoryToken: string | null = null;
 
+export const API_BASE_URL = String(import.meta.env.VITE_API_BASE_URL || '')
+  .trim()
+  .replace(/\/+$/, '');
+
+export function resolveApiUrl(pathOrApiUrl: string): string {
+  if (pathOrApiUrl.startsWith('http://') || pathOrApiUrl.startsWith('https://')) {
+    return pathOrApiUrl;
+  }
+  const normalized = pathOrApiUrl.startsWith('/api')
+    ? pathOrApiUrl
+    : `/api${pathOrApiUrl.startsWith('/') ? pathOrApiUrl : `/${pathOrApiUrl}`}`;
+  return API_BASE_URL ? `${API_BASE_URL}${normalized}` : normalized;
+}
+
+export function getWebSocketUrl(token: string): string {
+  if (API_BASE_URL) {
+    const u = new URL(API_BASE_URL);
+    const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${u.host}/ws?token=${encodeURIComponent(token)}`;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
+}
+
 export function setAuthToken(token: string | null): void {
   memoryToken = token;
 }
@@ -19,13 +43,18 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(resolveApiUrl(path), {
     ...init,
     headers,
   });
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 405 && !data.error) {
+      throw new Error(
+        'API endpoint returned HTTP 405 (static host without backend). Deploy the Node/Vercel API handler or configure BACKEND_URL / VITE_API_BASE_URL.',
+      );
+    }
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data as T;
@@ -39,7 +68,7 @@ export async function downloadAuthenticatedFile(url: string, filename: string): 
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
-  const res = await fetch(url, { headers });
+  const res = await fetch(resolveApiUrl(url), { headers });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error(data.error || `Download failed (${res.status})`);
