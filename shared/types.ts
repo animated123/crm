@@ -1,0 +1,432 @@
+export type UserRole = 'Admin' | 'Dispatcher' | 'Technician' | 'Client';
+
+export interface UserAccount {
+  id: number;
+  name: string;
+  email: string;
+  role: UserRole;
+  phone: string;
+  specialty: string;
+  avatar_url: string | null;
+  client_id: number | null;
+  active: number;
+  created_at: string;
+}
+
+export interface ClientRecord {
+  id: number;
+  client_code: string;
+  type: 'Corporate' | 'Individual';
+  name: string;
+  contact_person: string;
+  email: string;
+  phone: string;
+  tax_id: string;
+  billing_address: string;
+  payment_terms: string;
+  notes: string;
+  created_at: string;
+  site_count?: number;
+  asset_count?: number;
+  open_ticket_count?: number;
+}
+
+export interface SiteRecord {
+  id: number;
+  client_id: number;
+  client_name?: string;
+  name: string;
+  branch_code: string;
+  address: string;
+  city: string;
+  site_contact: string;
+  site_phone: string;
+  access_notes: string;
+  created_at: string;
+  asset_count?: number;
+}
+
+export interface AssetRecord {
+  id: number;
+  site_id: number;
+  client_id: number;
+  site_name?: string;
+  client_name?: string;
+  name: string;
+  category:
+    | 'Networking'
+    | 'Security / CCTV'
+    | 'Server & Storage'
+    | 'Power & UPS'
+    | 'VoIP & Telephony'
+    | 'Access Control';
+  brand_model: string;
+  serial_number: string;
+  mac_address: string;
+  ip_address: string;
+  install_date: string;
+  warranty_expiry: string;
+  status: 'Active' | 'Maintenance' | 'Decommissioned';
+  notes: string;
+  created_at: string;
+}
+
+export interface AmcContractRecord {
+  id: number;
+  contract_number: string;
+  client_id: number;
+  site_id: number | null;
+  client_name?: string;
+  site_name?: string | null;
+  title: string;
+  tier: 'Gold 24/7' | 'Silver Business' | 'Preventive Quarterly';
+  start_date: string;
+  end_date: string;
+  included_hours: number;
+  used_hours: number;
+  included_visits: number;
+  used_visits: number;
+  annual_fee: number;
+  status: 'Active' | 'Expiring Soon' | 'Expired' | 'Renewed';
+  notes: string;
+  created_at: string;
+}
+
+export interface StockItemRecord {
+  id: number;
+  sku: string;
+  name: string;
+  category: string;
+  unit: string;
+  unit_cost: number;
+  selling_price: number;
+  qty_on_hand: number;
+  qty_reserved: number;
+  reorder_level: number;
+  serial_tracked: number;
+  supplier_name: string;
+  location_bin: string;
+  created_at: string;
+}
+
+export interface StockMovementRecord {
+  id: number;
+  stock_item_id: number;
+  sku?: string;
+  item_name?: string;
+  movement_type: 'Stock In' | 'Reserved' | 'Issued' | 'Returned' | 'Adjustment';
+  quantity: number;
+  reference_type: 'PO' | 'Jobcard' | 'Invoice' | 'Manual';
+  reference_id: string;
+  serial_batch_notes: string;
+  performed_by: string;
+  notes: string;
+  created_at: string;
+}
+
+export interface RestockDraftRecord {
+  id: number;
+  draft_number: string;
+  supplier_name: string;
+  status: 'Draft' | 'Ordered' | 'Received';
+  items: Array<{
+    stock_item_id: number;
+    sku: string;
+    name: string;
+    current_qty: number;
+    reorder_level: number;
+    suggested_qty: number;
+    unit_cost: number;
+  }>;
+  total_estimated_cost: number;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CommercialLineItem {
+  id?: number;
+  stock_item_id: number | null;
+  item_type: 'Stock' | 'Service';
+  description: string;
+  quantity: number;
+  unit_price: number;
+  line_total: number;
+}
+
+export type QuoteStatus = 'Draft' | 'Sent' | 'Approved' | 'Declined' | 'Converted';
+
+export interface QuoteRecord {
+  id: number;
+  quote_number: string;
+  client_id: number;
+  site_id: number;
+  client_name?: string;
+  site_name?: string;
+  title: string;
+  status: QuoteStatus;
+  discount_amount: number;
+  tax_rate: number;
+  subtotal: number;
+  tax_amount: number;
+  total_amount: number;
+  payment_terms: string;
+  valid_until: string;
+  notes: string;
+  converted_invoice_id: number | null;
+  created_by: string;
+  created_at: string;
+  items?: CommercialLineItem[];
+}
+
+export type InvoiceStatus = 'Draft' | 'Sent' | 'Partially Paid' | 'Paid' | 'Overdue';
+
+export interface InvoiceRecord {
+  id: number;
+  invoice_number: string;
+  quote_id: number | null;
+  ticket_id: number | null;
+  client_id: number;
+  site_id: number;
+  client_name?: string;
+  client_email?: string;
+  client_tax_id?: string;
+  client_billing_address?: string;
+  site_name?: string;
+  title: string;
+  status: InvoiceStatus;
+  discount_amount: number;
+  tax_rate: number;
+  subtotal: number;
+  tax_amount: number;
+  total_amount: number;
+  amount_paid: number;
+  balance_due: number;
+  payment_terms: string;
+  due_date: string;
+  notes: string;
+  created_by: string;
+  created_at: string;
+  items?: CommercialLineItem[];
+  payments?: PaymentRecord[];
+}
+
+export interface PaymentRecord {
+  id: number;
+  receipt_number: string;
+  invoice_id: number;
+  invoice_number?: string;
+  client_id: number;
+  client_name?: string;
+  method: 'Bank Transfer' | 'Mobile Money' | 'Card Gateway' | 'Cash';
+  reference: string;
+  amount: number;
+  payment_date: string;
+  status: 'Completed' | 'Pending' | 'Failed';
+  notes: string;
+  recorded_by: string;
+  created_at: string;
+}
+
+export type TicketPriority = 'Low' | 'Medium' | 'High' | 'Critical';
+export type TicketStatus =
+  | 'New'
+  | 'Assigned'
+  | 'En Route / In Progress'
+  | 'Awaiting Parts / On Hold'
+  | 'Completed'
+  | 'Closed';
+
+export interface TicketRecord {
+  id: number;
+  ticket_number: string;
+  ticket_code?: string;
+  external_message_id?: string | null;
+  client_id: number;
+  site_id: number;
+  asset_id: number | null;
+  amc_contract_id: number | null;
+  client_name?: string;
+  client_email?: string;
+  site_name?: string;
+  site_address?: string;
+  asset_name?: string | null;
+  asset_serial?: string | null;
+  title: string;
+  description: string;
+  category: 'Support' | 'Installation' | 'Maintenance' | 'Emergency';
+  priority: TicketPriority;
+  status: TicketStatus;
+  assigned_tech_id: number | null;
+  assigned_tech_name?: string | null;
+  sla_cutoff_at: string;
+  sla_warning_sent: number;
+  sla_breach_sent: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  jobcard_id?: number | null;
+  jobcard_number?: string | null;
+  is_overdue?: boolean;
+}
+
+export interface JobcardChecklistItem {
+  id: string;
+  label: string;
+  done: boolean;
+}
+
+export interface JobcardPhotoItem {
+  id: string;
+  phase: 'before' | 'after';
+  url: string;
+  caption: string;
+  timestamp: string;
+}
+
+export interface JobcardPartRecord {
+  id: number;
+  jobcard_id: number;
+  stock_item_id: number;
+  sku?: string;
+  item_name?: string;
+  unit?: string;
+  quantity: number;
+  status: 'Reserved' | 'Issued' | 'Returned';
+  serial_numbers: string;
+  unit_price: number;
+  created_at: string;
+}
+
+export interface JobcardRecord {
+  id: number;
+  jobcard_number: string;
+  ticket_id: number;
+  ticket_number?: string;
+  ticket_title?: string;
+  ticket_priority?: TicketPriority;
+  client_id?: number;
+  client_name?: string;
+  site_name?: string;
+  site_address?: string;
+  asset_name?: string | null;
+  technician_id: number | null;
+  technician_name?: string | null;
+  scheduled_start: string;
+  scheduled_end: string;
+  cutoff_at: string;
+  status:
+    | 'Scheduled'
+    | 'En Route / In Progress'
+    | 'Awaiting Parts / On Hold'
+    | 'Completed'
+    | 'Closed';
+  checklist: JobcardChecklistItem[];
+  diagnosis: string;
+  work_summary: string;
+  technician_notes: string;
+  photos: JobcardPhotoItem[];
+  client_signoff_name: string | null;
+  client_signoff_at: string | null;
+  hours_logged: number;
+  created_at: string;
+  updated_at: string;
+  parts?: JobcardPartRecord[];
+}
+
+export interface TicketTimelineRecord {
+  id: number;
+  ticket_id: number;
+  actor_name: string;
+  actor_role: string;
+  event_type: string;
+  summary: string;
+  created_at: string;
+}
+
+export interface TicketMessageAttachment {
+  name: string;
+  contentType?: string;
+  size?: number;
+  url?: string;
+  storage_key?: string;
+}
+
+export interface TicketMessageRecord {
+  id: number;
+  ticket_id: number;
+  direction: 'inbound' | 'outbound';
+  is_internal: number;
+  sender_email: string;
+  sender_name: string;
+  subject: string;
+  body_text: string;
+  stripped_reply_text: string;
+  message_id_header: string;
+  in_reply_to_header: string;
+  attachments: TicketMessageAttachment[];
+  created_at: string;
+}
+
+export interface NotificationLogRecord {
+  id: number;
+  ticket_id: number | null;
+  ticket_number?: string | null;
+  recipient_email: string;
+  recipient_name: string;
+  event_type: string;
+  subject: string;
+  body_preview: string;
+  provider: string;
+  delivery_status: 'Delivered' | 'Queued' | 'Simulated' | 'Failed';
+  error_message: string | null;
+  created_at: string;
+}
+
+export interface DashboardSummary {
+  open_tickets: number;
+  overdue_tickets: number;
+  approaching_cutoff: number;
+  active_jobcards: number;
+  low_stock_count: number;
+  outstanding_balance: number;
+  monthly_collected: number;
+  expiring_amcs: number;
+}
+
+export interface RealtimeEventPayload {
+  event: string;
+  data: Record<string, unknown>;
+  timestamp: string;
+}
+
+export interface InboundEmailRecord {
+  id: number;
+  message_id: string;
+  from_email: string;
+  from_name: string;
+  to_email: string;
+  subject: string;
+  body_text: string;
+  matched_client_id: number | null;
+  matched_client_name?: string | null;
+  ticket_id: number | null;
+  ticket_number?: string | null;
+  action_taken: 'Ticket Created' | 'Reply Appended' | 'Duplicate Ignored' | 'Rejected';
+  source_channel: 'IMAP' | 'Webhook' | 'Resend Receiving' | 'Test Simulator';
+  created_at: string;
+}
+
+export interface InboundEmailConfigStatus {
+  helpdesk_email: string;
+  receiving_domain: string;
+  imap_configured: boolean;
+  webhook_secret_configured: boolean;
+  webhook_url: string;
+  resend_api_configured: boolean;
+  resend_webhook_configured: boolean;
+  resend_webhook_url: string;
+  last_polled_at: string | null;
+  last_poll_error: string | null;
+}
+

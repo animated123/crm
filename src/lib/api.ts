@@ -1,0 +1,150 @@
+import type { UserAccount, UserRole } from '../../shared/types.ts';
+
+let memoryToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  memoryToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return memoryToken;
+}
+
+export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (memoryToken) {
+    headers.set('Authorization', `Bearer ${memoryToken}`);
+  }
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(`/api${path}`, {
+    ...init,
+    headers,
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export async function downloadAuthenticatedFile(url: string, filename: string): Promise<void> {
+  if (!url.startsWith('/api/')) {
+    throw new Error('Only internal API attachment downloads are supported.');
+  }
+  const headers = new Headers();
+  if (memoryToken) {
+    headers.set('Authorization', `Bearer ${memoryToken}`);
+  }
+  const res = await fetch(url, { headers });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `Download failed (${res.status})`);
+  }
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename || 'attachment';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
+export async function loginWithCredentials(
+  email: string,
+  password: string,
+): Promise<{ token: string; user: UserAccount }> {
+  const result = await apiFetch<{ token: string; user: UserAccount }>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+  });
+  setAuthToken(result.token);
+  return result;
+}
+
+export async function switchDemoRole(
+  role: UserRole,
+): Promise<{ token: string; user: UserAccount }> {
+  const result = await apiFetch<{ token: string; user: UserAccount }>('/auth/demo-session', {
+    method: 'POST',
+    body: JSON.stringify({ role }),
+  });
+  setAuthToken(result.token);
+  return result;
+}
+
+export function formatCurrency(amount: number): string {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number(amount || 0));
+}
+
+export function formatTimestamp(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function formatDateOnly(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+export function getSlaCountdown(
+  slaCutoffAt: string,
+  status: string,
+  nowMs: number,
+): { label: string; state: 'nominal' | 'warning' | 'overdue' | 'closed' } {
+  if (status === 'Completed' || status === 'Closed') {
+    return { label: 'Completed', state: 'closed' };
+  }
+  const diffMs = new Date(slaCutoffAt).getTime() - nowMs;
+  const absMins = Math.floor(Math.abs(diffMs) / 60_000);
+  const hrs = Math.floor(absMins / 60);
+  const mins = absMins % 60;
+  const secs = Math.floor((Math.abs(diffMs) % 60_000) / 1000);
+
+  if (diffMs < 0) {
+    return {
+      label: `Overdue ${hrs}h ${String(mins).padStart(2, '0')}m`,
+      state: 'overdue',
+    };
+  }
+  if (absMins <= 60) {
+    return {
+      label: `${mins}m ${String(secs).padStart(2, '0')}s left`,
+      state: 'warning',
+    };
+  }
+  if (hrs >= 24) {
+    const days = Math.floor(hrs / 24);
+    return {
+      label: `${days}d ${hrs % 24}h left`,
+      state: 'nominal',
+    };
+  }
+  return {
+    label: `${hrs}h ${String(mins).padStart(2, '0')}m left`,
+    state: 'nominal',
+  };
+}

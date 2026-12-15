@@ -1,0 +1,6 @@
+{
+  "name": "FieldGrid",
+  "description": "Unified ICT & Field Service CRM for client sites, asset registries, stock inventory, quotes, invoices, payments, jobcards, SLA cutoff timelines, and AMC contracts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
