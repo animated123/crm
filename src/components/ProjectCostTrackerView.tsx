@@ -13,6 +13,7 @@ import { apiFetch, formatCurrency, formatDateOnly } from '../lib/api.ts';
 import type {
   ClientRecord,
   InvoiceRecord,
+  ProjectBudgetItemRecord,
   ProjectCategory,
   ProjectCostApprovalStatus,
   ProjectCostCategory,
@@ -119,6 +120,17 @@ export const ProjectCostTrackerView: React.FC<ProjectCostTrackerViewProps> = ({
   const [cDate, setCDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [cRef, setCRef] = useState('');
   const [cApproval, setCApproval] = useState<ProjectCostApprovalStatus>('Approved');
+
+  // Planned Cost Breakdown / Budget item modal state
+  const [budgetModalOpen, setBudgetModalOpen] = useState(false);
+  const [editingBudgetItem, setEditingBudgetItem] = useState<ProjectBudgetItemRecord | null>(null);
+  const [bCategory, setBCategory] = useState<ProjectCostCategory>('Hardware & Materials');
+  const [bStockItemId, setBStockItemId] = useState('');
+  const [bDescription, setBDescription] = useState('');
+  const [bQty, setBQty] = useState('1');
+  const [bUnitCost, setBUnitCost] = useState('');
+  const [bNotes, setBNotes] = useState('');
+  const [bSyncBudget, setBSyncBudget] = useState(true);
 
   useEffect(() => {
     if (projects.length === 0) {
@@ -263,6 +275,40 @@ export const ProjectCostTrackerView: React.FC<ProjectCostTrackerViewProps> = ({
       setCUnitCost(String(found.unit_cost));
     } else {
       setCIssueFromStock(false);
+    }
+  }
+
+  function openNewBudgetItemModal() {
+    setEditingBudgetItem(null);
+    setBCategory('Hardware & Materials');
+    setBStockItemId('');
+    setBDescription('');
+    setBQty('1');
+    setBUnitCost('');
+    setBNotes('');
+    setBSyncBudget(true);
+    setBudgetModalOpen(true);
+  }
+
+  function openEditBudgetItemModal(item: ProjectBudgetItemRecord) {
+    setEditingBudgetItem(item);
+    setBCategory(item.cost_category);
+    setBStockItemId('');
+    setBDescription(item.description);
+    setBQty(String(item.planned_quantity));
+    setBUnitCost(String(item.planned_unit_cost));
+    setBNotes(item.notes || '');
+    setBSyncBudget(true);
+    setBudgetModalOpen(true);
+  }
+
+  function handleSelectBudgetStockSku(skuId: string) {
+    setBStockItemId(skuId);
+    const found = stockItems.find((s) => String(s.id) === skuId);
+    if (found) {
+      setBCategory('Hardware & Materials');
+      setBDescription(found.name);
+      setBUnitCost(String(found.unit_cost));
     }
   }
 
@@ -473,9 +519,96 @@ export const ProjectCostTrackerView: React.FC<ProjectCostTrackerViewProps> = ({
     return 'text-amber-700';
   }
 
+  async function handleSaveBudgetItem(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedProject) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const payload = {
+        cost_category: bCategory,
+        description: bDescription.trim(),
+        planned_quantity: Number(bQty || 1),
+        planned_unit_cost: Number(bUnitCost || 0),
+        notes: bNotes.trim(),
+        sync_budget: bSyncBudget,
+      };
+      if (editingBudgetItem) {
+        await apiFetch(`/projects/${selectedProject.id}/budget-items/${editingBudgetItem.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        setFeedback({ type: 'ok', text: 'Updated planned budget line item.' });
+      } else {
+        await apiFetch(`/projects/${selectedProject.id}/budget-items`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        setFeedback({ type: 'ok', text: 'Added item to planned cost breakdown.' });
+      }
+      setBudgetModalOpen(false);
+      await onRefreshAll();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to save planned budget item.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteBudgetItem(item: ProjectBudgetItemRecord) {
+    if (!selectedProject) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/projects/${selectedProject.id}/budget-items/${item.id}`, {
+        method: 'DELETE',
+      });
+      await onRefreshAll();
+      setFeedback({ type: 'ok', text: 'Removed planned budget item.' });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to remove planned budget item.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSyncBudgetTotal(projectId: number) {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; budget_amount: number }>(
+        `/projects/${projectId}/sync-budget`,
+        { method: 'POST' },
+      );
+      await onRefreshAll();
+      setFeedback({
+        type: 'ok',
+        text: `Synced project planned budget to ${formatCurrency(res.budget_amount)}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to sync planned budget.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
   const computedEntryTotal =
     Number(cQty || 0) > 0 && Number(cUnitCost || 0) >= 0
       ? Number(cQty || 0) * Number(cUnitCost || 0)
+      : 0;
+
+  const computedBudgetItemTotal =
+    Number(bQty || 0) > 0 && Number(bUnitCost || 0) >= 0
+      ? Number(bQty || 0) * Number(bUnitCost || 0)
       : 0;
 
   return (
@@ -918,11 +1051,201 @@ export const ProjectCostTrackerView: React.FC<ProjectCostTrackerViewProps> = ({
                 </div>
               </div>
 
-              {/* Cost Breakdown by Category */}
+              {/* Planned Cost Breakdown / Budget Section */}
+              <div className="border-b border-slate-200 px-6 py-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-sm font-semibold text-slate-900">
+                      Planned Cost Breakdown / Budget
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Itemized cost allocations across hardware, labor, subcontractors, and contingency ·{' '}
+                      <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                        {formatCurrency(selectedProject.planned_budget_total ?? 0)}
+                      </span>{' '}
+                      allocated
+                    </p>
+                  </div>
+
+                  <div className="no-print flex flex-wrap items-center gap-2">
+                    {canManage &&
+                      (selectedProject.budget_items?.length ?? 0) > 0 &&
+                      Math.abs(
+                        Number(selectedProject.planned_budget_total ?? 0) -
+                          Number(selectedProject.budget_amount ?? 0),
+                      ) > 0.01 && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => void handleSyncBudgetTotal(selectedProject.id)}
+                          className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100 whitespace-nowrap"
+                        >
+                          Sync Total ({formatCurrency(selectedProject.planned_budget_total ?? 0)})
+                        </button>
+                      )}
+                    {canManage && (
+                      <button
+                        type="button"
+                        onClick={openNewBudgetItemModal}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add Planned Item
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Category Planned vs Actual Variance Bars */}
+                <div className="mt-4 grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
+                  {(selectedProject.planned_vs_actual_breakdown || [])
+                    .filter((row) => row.planned > 0 || row.actual > 0)
+                    .map((row) => {
+                      const denom = Math.max(row.planned, row.actual, 1);
+                      const plannedPct = Math.round((row.planned / denom) * 100);
+                      const actualPct = Math.round((row.actual / denom) * 100);
+                      const overCatBudget = row.planned > 0 && row.actual > row.planned;
+                      return (
+                        <div key={row.category} className="rounded-lg border border-slate-200/80 bg-slate-50/40 p-3">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-medium text-slate-800 truncate">{row.category}</span>
+                            <span
+                              className={`font-mono text-[11px] font-medium tabular-nums shrink-0 ${
+                                overCatBudget
+                                  ? 'text-red-600'
+                                  : row.planned > 0
+                                    ? 'text-emerald-700'
+                                    : 'text-slate-500'
+                              }`}
+                            >
+                              {row.planned > 0
+                                ? row.variance < 0
+                                  ? `Over ${formatCurrency(Math.abs(row.variance))}`
+                                  : `${formatCurrency(row.variance)} left`
+                                : 'Unbudgeted spend'}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 flex items-center justify-between font-mono text-[11px] text-slate-600 tabular-nums">
+                            <span>Actual: {formatCurrency(row.actual)}</span>
+                            <span>Planned: {formatCurrency(row.planned)}</span>
+                          </div>
+                          <div className="mt-1.5 space-y-1">
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/70">
+                              <div
+                                className="h-full rounded-full bg-slate-400"
+                                style={{ width: `${row.planned > 0 ? Math.max(2, plannedPct) : 0}%` }}
+                              />
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/70">
+                              <div
+                                className={`h-full rounded-full ${
+                                  overCatBudget ? 'bg-red-600' : 'bg-blue-700'
+                                }`}
+                                style={{ width: `${row.actual > 0 ? Math.max(2, actualPct) : 0}%` }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+
+                {/* Planned Budget Line Items Table */}
+                {(selectedProject.budget_items || []).length === 0 ? (
+                  <div className="mt-4 rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-5 py-5 text-center">
+                    <p className="text-xs font-medium text-slate-700">
+                      No itemized planned cost breakdown added yet
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Break down the planned budget ({formatCurrency(selectedProject.budget_amount)}) by hardware, labor, subcontractor, and logistics line items to track category variance.
+                    </p>
+                    {canManage && (
+                      <button
+                        type="button"
+                        onClick={openNewBudgetItemModal}
+                        className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add First Planned Line Item
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="mt-4 overflow-x-auto rounded-lg border border-slate-200">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-medium text-slate-500">
+                          <th className="px-4 py-2">Category</th>
+                          <th className="px-4 py-2">Planned Line Item</th>
+                          <th className="px-4 py-2 text-right">Qty × Est. Unit</th>
+                          <th className="px-4 py-2 text-right">Planned Total</th>
+                          {canManage && <th className="no-print px-3 py-2 text-right">Actions</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {(selectedProject.budget_items || []).map((item) => (
+                          <tr key={item.id} className="hover:bg-slate-50/70">
+                            <td className="px-4 py-2.5 font-medium text-slate-700 whitespace-nowrap">
+                              {item.cost_category}
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <div className="font-medium text-slate-900">{item.description}</div>
+                              {item.notes && (
+                                <div className="mt-0.5 text-[11px] text-slate-500">{item.notes}</div>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono text-slate-600 whitespace-nowrap tabular-nums">
+                              {item.planned_quantity} × {formatCurrency(item.planned_unit_cost)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+                              {formatCurrency(item.planned_total)}
+                            </td>
+                            {canManage && (
+                              <td className="no-print px-3 py-2.5 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditBudgetItemModal(item)}
+                                    title="Edit planned item"
+                                    className="rounded border border-slate-200 bg-white p-1 text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteBudgetItem(item)}
+                                    title="Remove planned item"
+                                    className="rounded border border-slate-200 bg-white p-1 text-slate-400 hover:border-red-200 hover:text-red-600"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr className="border-t border-slate-200 bg-slate-50/70 font-medium text-slate-900">
+                          <td colSpan={3} className="px-4 py-2.5 text-right text-xs text-slate-600">
+                            Total Planned Breakdown ({(selectedProject.budget_items || []).length} items)
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono text-xs font-bold tabular-nums">
+                            {formatCurrency(selectedProject.planned_budget_total ?? 0)}
+                          </td>
+                          {canManage && <td className="no-print" />}
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Actual Cost Breakdown by Category */}
               <div className="border-b border-slate-200 px-6 py-4">
                 <div className="mb-3 flex items-center justify-between">
                   <h3 className="text-xs font-semibold text-slate-900">
-                    Spend Breakdown by Cost Category
+                    Actual Spend Breakdown by Cost Category
                   </h3>
                   <span className="text-[11px] text-slate-500 tabular-nums">
                     Non-billable internal: {formatCurrency(selectedProject.non_billable_cost ?? 0)}
@@ -1576,6 +1899,161 @@ export const ProjectCostTrackerView: React.FC<ProjectCostTrackerViewProps> = ({
                   className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-60"
                 >
                   {saving ? 'Logging...' : 'Save Cost Entry'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Planned Cost Breakdown Item Modal */}
+      {budgetModalOpen && selectedProject && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-6">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-4">
+              <div>
+                <h3 className="font-display text-base font-semibold text-slate-900">
+                  {editingBudgetItem
+                    ? `Edit Planned Budget Item · ${selectedProject.project_code}`
+                    : `Add Planned Budget Item · ${selectedProject.project_code}`}
+                </h3>
+                <p className="text-xs text-slate-500">{selectedProject.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBudgetModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveBudgetItem(e)} className="mt-5 space-y-4 text-xs">
+              {!editingBudgetItem && stockItems.length > 0 && (
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">
+                    Prefill from Inventory SKU (Optional)
+                  </label>
+                  <select
+                    value={bStockItemId}
+                    onChange={(e) => handleSelectBudgetStockSku(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                  >
+                    <option value="">Custom budget line item</option>
+                    {stockItems.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.sku} — {item.name} (Est. cost {formatCurrency(item.unit_cost)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Cost Category</label>
+                <select
+                  value={bCategory}
+                  onChange={(e) => setBCategory(e.target.value as ProjectCostCategory)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                >
+                  {COST_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">
+                  Planned Item / Budget Scope
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={bDescription}
+                  onChange={(e) => setBDescription(e.target.value)}
+                  placeholder="e.g., 8x Hikvision IP Cameras, Conduit Labor Allowance, Trenching Subcontractor"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-700 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Planned Qty</label>
+                  <input
+                    type="number"
+                    min="0.1"
+                    step="0.1"
+                    required
+                    value={bQty}
+                    onChange={(e) => setBQty(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">
+                    Est. Unit Cost (KSh)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    required
+                    value={bUnitCost}
+                    onChange={(e) => setBUnitCost(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Planned Total</label>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono font-semibold text-slate-900 tabular-nums">
+                    {formatCurrency(computedBudgetItemTotal)}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">
+                  Planning Notes (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={bNotes}
+                  onChange={(e) => setBNotes(e.target.value)}
+                  placeholder="Vendor quote reference, allowance assumption, or phase milestone..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={bSyncBudget}
+                  onChange={(e) => setBSyncBudget(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <span>Automatically update total Project Planned Budget to match breakdown sum</span>
+              </label>
+
+              <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setBudgetModalOpen(false)}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-60"
+                >
+                  {saving
+                    ? 'Saving...'
+                    : editingBudgetItem
+                      ? 'Save Planned Item'
+                      : 'Add to Planned Budget'}
                 </button>
               </div>
             </form>

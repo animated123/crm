@@ -623,6 +623,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <tbody className="divide-y divide-slate-100">
                 {filteredUsers.map((u) => {
                   const isSelf = u.id === currentUser.id;
+                  const isAutoAdmin = u.email.trim().toLowerCase() === 'ngugimaina4@gmail.com';
                   return (
                     <tr key={u.id} className="hover:bg-slate-50">
                       <td className="px-5 py-3 align-top">
@@ -663,7 +664,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           >
                             Edit
                           </button>
-                          {!isSelf && (
+                          {!isSelf && !isAutoAdmin && (
                             <button
                               type="button"
                               disabled={saving}

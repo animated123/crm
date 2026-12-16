@@ -525,6 +525,20 @@ export interface ProjectCostEntryRecord {
   created_at: string;
 }
 
+export interface ProjectBudgetItemRecord {
+  id: number;
+  project_id: number;
+  cost_category: ProjectCostCategory;
+  description: string;
+  planned_quantity: number;
+  planned_unit_cost: number;
+  planned_total: number;
+  notes: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ProjectRecord {
   id: number;
   project_code: string;
@@ -553,6 +567,7 @@ export interface ProjectRecord {
   actual_cost?: number;
   billable_cost?: number;
   non_billable_cost?: number;
+  planned_budget_total?: number;
   entry_count?: number;
   budget_remaining?: number;
   budget_utilization_pct?: number;
@@ -562,6 +577,14 @@ export interface ProjectRecord {
     category: ProjectCostCategory;
     amount: number;
   }>;
+  planned_vs_actual_breakdown?: Array<{
+    category: ProjectCostCategory;
+    planned: number;
+    actual: number;
+    variance: number;
+    utilization_pct: number;
+  }>;
   costs?: ProjectCostEntryRecord[];
+  budget_items?: ProjectBudgetItemRecord[];
 }
 

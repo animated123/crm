@@ -1,6 +1,13 @@
 import crypto from 'node:crypto';
 import express, { type Request, type Response, type Router } from 'express';
-import { db, hashPassword, resetOperationalData, runInTransaction, verifyPassword } from './db.ts';
+import {
+  db,
+  hashPassword,
+  isAutoAdminEmail,
+  resetOperationalData,
+  runInTransaction,
+  verifyPassword,
+} from './db.ts';
 import {
   requireAuth,
   requireRoles,
@@ -38,6 +45,7 @@ import type {
   CommercialLineItem,
   JobcardChecklistItem,
   JobcardPhotoItem,
+  ProjectBudgetItemRecord,
   ProjectCategory,
   ProjectCostApprovalStatus,
   ProjectCostCategory,
@@ -113,6 +121,29 @@ function hydrateProject(row: Record<string, unknown>, includeCosts = false): Pro
     breakdownMap.set(cat, Number(((breakdownMap.get(cat) || 0) + amt).toFixed(2)));
   }
 
+  const budgetItems = db
+    .prepare(
+      `SELECT * FROM project_budget_items
+       WHERE project_id = ?
+       ORDER BY cost_category ASC, id ASC`,
+    )
+    .all(projectId) as unknown as ProjectBudgetItemRecord[];
+
+  const plannedMap = new Map<ProjectCostCategory, number>();
+  for (const cat of PROJECT_COST_CATEGORIES) {
+    plannedMap.set(cat, 0);
+  }
+  let plannedBudgetTotal = 0;
+  for (const bi of budgetItems) {
+    const pAmt = Number(bi.planned_total || 0);
+    plannedBudgetTotal += pAmt;
+    const cat = PROJECT_COST_CATEGORIES.includes(bi.cost_category)
+      ? bi.cost_category
+      : 'Misc / Contingency';
+    plannedMap.set(cat, Number(((plannedMap.get(cat) || 0) + pAmt).toFixed(2)));
+  }
+  plannedBudgetTotal = Number(plannedBudgetTotal.toFixed(2));
+
   actualCost = Number(actualCost.toFixed(2));
   billableCost = Number(billableCost.toFixed(2));
   nonBillableCost = Number(nonBillableCost.toFixed(2));
@@ -130,6 +161,7 @@ function hydrateProject(row: Record<string, unknown>, includeCosts = false): Pro
     actual_cost: actualCost,
     billable_cost: billableCost,
     non_billable_cost: nonBillableCost,
+    planned_budget_total: plannedBudgetTotal,
     entry_count: costs.length,
     budget_remaining: budgetRemaining,
     budget_utilization_pct: budgetUtilizationPct,
@@ -139,7 +171,18 @@ function hydrateProject(row: Record<string, unknown>, includeCosts = false): Pro
       category,
       amount: breakdownMap.get(category) || 0,
     })),
-    ...(includeCosts ? { costs } : {}),
+    planned_vs_actual_breakdown: PROJECT_COST_CATEGORIES.map((category) => {
+      const planned = plannedMap.get(category) || 0;
+      const actual = breakdownMap.get(category) || 0;
+      return {
+        category,
+        planned,
+        actual,
+        variance: Number((planned - actual).toFixed(2)),
+        utilization_pct: planned > 0 ? Number(((actual / planned) * 100).toFixed(1)) : 0,
+      };
+    }),
+    ...(includeCosts ? { costs, budget_items: budgetItems } : {}),
   };
 }
 
@@ -279,6 +322,14 @@ export function createApiRouter(): Router {
       return;
     }
 
+    if (isAutoAdminEmail(row.email) && (row.role !== 'Admin' || row.client_id !== null)) {
+      db.prepare(
+        `UPDATE users SET role = 'Admin', client_id = NULL, active = 1 WHERE id = ?`,
+      ).run(row.id);
+      row.role = 'Admin';
+      row.client_id = null;
+    }
+
     const { password_hash: _ph, ...user } = row;
     const token = signToken(user);
     res.json({ token, user });
@@ -307,6 +358,13 @@ export function createApiRouter(): Router {
     }
     if (!password || password.length < 8) {
       res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+      return;
+    }
+
+    if (isAutoAdminEmail(email)) {
+      res.status(403).json({
+        error: 'This email is reserved as a primary Administrator account. Please sign in with Google or your Admin password.',
+      });
       return;
     }
 
@@ -447,6 +505,7 @@ export function createApiRouter(): Router {
       return;
     }
 
+    const autoAdmin = isAutoAdminEmail(verified.email);
     const existing = db
       .prepare(
         `SELECT id, name, email, role, phone, specialty, avatar_url, client_id, auth_provider, firebase_uid, active, created_at
@@ -455,20 +514,34 @@ export function createApiRouter(): Router {
       .get(verified.email) as UserAccount | undefined;
 
     if (existing) {
-      if (existing.active !== 1) {
+      if (!autoAdmin && existing.active !== 1) {
         res.status(403).json({ error: 'This user account has been deactivated by an administrator.' });
         return;
       }
 
       const nextProvider =
         existing.auth_provider === 'local' ? 'hybrid' : existing.auth_provider || 'google';
-      db.prepare(
-        `UPDATE users
-         SET firebase_uid = ?,
-             avatar_url = COALESCE(NULLIF(avatar_url, ''), ?),
-             auth_provider = ?
-         WHERE id = ?`,
-      ).run(verified.uid, verified.picture, nextProvider, existing.id);
+      if (autoAdmin) {
+        db.prepare(
+          `UPDATE users
+           SET firebase_uid = ?,
+               avatar_url = COALESCE(NULLIF(avatar_url, ''), ?),
+               auth_provider = ?,
+               role = 'Admin',
+               active = 1,
+               client_id = NULL,
+               specialty = COALESCE(NULLIF(specialty, ''), 'System Administrator')
+           WHERE id = ?`,
+        ).run(verified.uid, verified.picture, nextProvider, existing.id);
+      } else {
+        db.prepare(
+          `UPDATE users
+           SET firebase_uid = ?,
+               avatar_url = COALESCE(NULLIF(avatar_url, ''), ?),
+               auth_provider = ?
+           WHERE id = ?`,
+        ).run(verified.uid, verified.picture, nextProvider, existing.id);
+      }
 
       const updatedUser = db
         .prepare(
@@ -482,30 +555,32 @@ export function createApiRouter(): Router {
       return;
     }
 
-    const allowedDomainsRaw = settings.google_allowed_domains.trim();
-    if (allowedDomainsRaw) {
-      const allowedList = allowedDomainsRaw
-        .split(',')
-        .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
-        .filter(Boolean);
-      const emailDomain = verified.email.split('@')[1] || '';
-      if (allowedList.length > 0 && !allowedList.includes(emailDomain)) {
+    if (!autoAdmin) {
+      const allowedDomainsRaw = settings.google_allowed_domains.trim();
+      if (allowedDomainsRaw) {
+        const allowedList = allowedDomainsRaw
+          .split(',')
+          .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
+          .filter(Boolean);
+        const emailDomain = verified.email.split('@')[1] || '';
+        if (allowedList.length > 0 && !allowedList.includes(emailDomain)) {
+          res.status(403).json({
+            error: `Google domain '${emailDomain}' is not permitted by organization sign-in settings.`,
+          });
+          return;
+        }
+      }
+
+      if (!settings.google_auto_create_users) {
         res.status(403).json({
-          error: `Google domain '${emailDomain}' is not permitted by organization sign-in settings.`,
+          error: `No Codexict CRM account exists for ${verified.email}. Ask an Admin to create your system user in Settings.`,
         });
         return;
       }
     }
 
-    if (!settings.google_auto_create_users) {
-      res.status(403).json({
-        error: `No Codexict CRM account exists for ${verified.email}. Ask an Admin to create your system user in Settings.`,
-      });
-      return;
-    }
-
     const createdUser = runInTransaction(() => {
-      const role = settings.google_auto_provision_role;
+      const role: UserRole = autoAdmin ? 'Admin' : settings.google_auto_provision_role;
       let clientId: number | null = null;
       const now = new Date().toISOString();
 
@@ -543,7 +618,11 @@ export function createApiRouter(): Router {
           verified.email,
           unreachablePass,
           role,
-          role === 'Client' ? 'Client Portal User' : 'Field Operations',
+          role === 'Admin'
+            ? 'System Administrator'
+            : role === 'Client'
+              ? 'Client Portal User'
+              : 'Field Operations',
           verified.picture,
           clientId,
           verified.uid,
@@ -697,12 +776,13 @@ export function createApiRouter(): Router {
   router.post('/users', requireRoles('Admin'), (req, res) => {
     const name = String(req.body?.name || '').trim();
     const email = String(req.body?.email || '').trim().toLowerCase();
-    const role = String(req.body?.role || 'Technician') as UserRole;
+    const requestedRole = String(req.body?.role || 'Technician') as UserRole;
+    const role: UserRole = isAutoAdminEmail(email) ? 'Admin' : requestedRole;
     const phone = String(req.body?.phone || '').trim();
     const specialty = String(req.body?.specialty || '').trim();
     const password = String(req.body?.password || '');
     const authMode = req.body?.auth_provider === 'google' ? 'google' : password ? 'local' : 'google';
-    const rawClientId = req.body?.client_id ? Number(req.body.client_id) : null;
+    const rawClientId = role === 'Client' && req.body?.client_id ? Number(req.body.client_id) : null;
 
     if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       res.status(400).json({ error: 'Valid full name and email address are required.' });
@@ -813,6 +893,12 @@ export function createApiRouter(): Router {
     }
 
     const nextActive = active !== undefined ? (active ? 1 : 0) : existing.active;
+    if (isAutoAdminEmail(existing.email) && (nextActive === 0 || nextRole !== 'Admin')) {
+      res.status(400).json({
+        error: `Automatic Admin account (${existing.email}) cannot be deactivated or demoted.`,
+      });
+      return;
+    }
     if (req.user!.id === id && (nextActive === 0 || nextRole !== 'Admin')) {
       res.status(400).json({ error: 'You cannot deactivate or demote your own Admin account.' });
       return;
@@ -3787,6 +3873,236 @@ export function createApiRouter(): Router {
       );
       broadcastEvent('projects:updated', { projectId });
       res.json({ ok: true });
+    },
+  );
+
+  // ── Planned Cost Breakdown / Budget Items ─────────────────────────────────
+  router.post(
+    '/projects/:id/budget-items',
+    requireRoles('Admin', 'Dispatcher'),
+    (req: AuthenticatedRequest, res) => {
+      const projectId = Number(req.params.id);
+      const project = db
+        .prepare('SELECT id, project_code FROM projects WHERE id = ?')
+        .get(projectId) as { id: number; project_code: string } | undefined;
+      if (!project) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+
+      const {
+        cost_category,
+        description,
+        planned_quantity,
+        planned_unit_cost,
+        notes,
+        sync_budget,
+      } = req.body || {};
+
+      const cleanDesc = String(description || '').trim();
+      const qty = Number(planned_quantity ?? 1);
+      const unitCost = Number(planned_unit_cost ?? 0);
+      if (!cleanDesc || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(unitCost) || unitCost < 0) {
+        res.status(400).json({
+          error: 'Valid description, positive planned quantity, and non-negative planned unit cost are required.',
+        });
+        return;
+      }
+
+      const category: ProjectCostCategory = PROJECT_COST_CATEGORIES.includes(cost_category)
+        ? cost_category
+        : 'Misc / Contingency';
+      const plannedTotal = Number((qty * unitCost).toFixed(2));
+      const now = new Date().toISOString();
+      const shouldSync = sync_budget !== false;
+
+      const createdItem = runInTransaction(() => {
+        const ins = db
+          .prepare(
+            `INSERT INTO project_budget_items (project_id, cost_category, description, planned_quantity, planned_unit_cost, planned_total, notes, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            projectId,
+            category,
+            cleanDesc,
+            Number(qty.toFixed(2)),
+            Number(unitCost.toFixed(2)),
+            plannedTotal,
+            String(notes || '').trim(),
+            req.user!.name,
+            now,
+            now,
+          );
+
+        if (shouldSync) {
+          const sumRow = db
+            .prepare('SELECT COALESCE(SUM(planned_total), 0) as total FROM project_budget_items WHERE project_id = ?')
+            .get(projectId) as { total: number };
+          db.prepare('UPDATE projects SET budget_amount = ?, updated_at = ? WHERE id = ?').run(
+            Number(Number(sumRow.total || 0).toFixed(2)),
+            now,
+            projectId,
+          );
+        } else {
+          db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, projectId);
+        }
+
+        return db
+          .prepare('SELECT * FROM project_budget_items WHERE id = ?')
+          .get(Number(ins.lastInsertRowid)) as unknown as ProjectBudgetItemRecord;
+      });
+
+      broadcastEvent('projects:updated', { projectId });
+      res.status(201).json({ item: createdItem });
+    },
+  );
+
+  router.patch(
+    '/projects/:id/budget-items/:itemId',
+    requireRoles('Admin', 'Dispatcher'),
+    (req, res) => {
+      const projectId = Number(req.params.id);
+      const itemId = Number(req.params.itemId);
+      const existing = db
+        .prepare('SELECT * FROM project_budget_items WHERE id = ? AND project_id = ?')
+        .get(itemId, projectId) as Record<string, unknown> | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Planned budget item not found.' });
+        return;
+      }
+
+      const body = req.body || {};
+      const nextCategory: ProjectCostCategory =
+        body.cost_category && PROJECT_COST_CATEGORIES.includes(body.cost_category)
+          ? body.cost_category
+          : (existing.cost_category as ProjectCostCategory);
+      const nextDesc =
+        body.description !== undefined
+          ? String(body.description).trim() || String(existing.description)
+          : String(existing.description);
+      const nextQty =
+        body.planned_quantity !== undefined
+          ? Number(body.planned_quantity)
+          : Number(existing.planned_quantity);
+      const nextUnit =
+        body.planned_unit_cost !== undefined
+          ? Number(body.planned_unit_cost)
+          : Number(existing.planned_unit_cost);
+      if (!Number.isFinite(nextQty) || nextQty <= 0 || !Number.isFinite(nextUnit) || nextUnit < 0) {
+        res.status(400).json({ error: 'Quantity must be positive and unit cost non-negative.' });
+        return;
+      }
+      const nextTotal = Number((nextQty * nextUnit).toFixed(2));
+      const nextNotes = body.notes !== undefined ? String(body.notes).trim() : String(existing.notes);
+      const shouldSync = body.sync_budget !== false;
+      const now = new Date().toISOString();
+
+      const updatedItem = runInTransaction(() => {
+        db.prepare(
+          `UPDATE project_budget_items
+           SET cost_category = ?, description = ?, planned_quantity = ?, planned_unit_cost = ?, planned_total = ?, notes = ?, updated_at = ?
+           WHERE id = ? AND project_id = ?`,
+        ).run(
+          nextCategory,
+          nextDesc,
+          Number(nextQty.toFixed(2)),
+          Number(nextUnit.toFixed(2)),
+          nextTotal,
+          nextNotes,
+          now,
+          itemId,
+          projectId,
+        );
+
+        if (shouldSync) {
+          const sumRow = db
+            .prepare('SELECT COALESCE(SUM(planned_total), 0) as total FROM project_budget_items WHERE project_id = ?')
+            .get(projectId) as { total: number };
+          db.prepare('UPDATE projects SET budget_amount = ?, updated_at = ? WHERE id = ?').run(
+            Number(Number(sumRow.total || 0).toFixed(2)),
+            now,
+            projectId,
+          );
+        } else {
+          db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, projectId);
+        }
+
+        return db
+          .prepare('SELECT * FROM project_budget_items WHERE id = ?')
+          .get(itemId) as unknown as ProjectBudgetItemRecord;
+      });
+
+      broadcastEvent('projects:updated', { projectId });
+      res.json({ item: updatedItem });
+    },
+  );
+
+  router.delete(
+    '/projects/:id/budget-items/:itemId',
+    requireRoles('Admin', 'Dispatcher'),
+    (req, res) => {
+      const projectId = Number(req.params.id);
+      const itemId = Number(req.params.itemId);
+      const existing = db
+        .prepare('SELECT id FROM project_budget_items WHERE id = ? AND project_id = ?')
+        .get(itemId, projectId);
+      if (!existing) {
+        res.status(404).json({ error: 'Planned budget item not found.' });
+        return;
+      }
+      const shouldSync = req.query?.sync_budget !== 'false';
+      const now = new Date().toISOString();
+
+      runInTransaction(() => {
+        db.prepare('DELETE FROM project_budget_items WHERE id = ? AND project_id = ?').run(
+          itemId,
+          projectId,
+        );
+        if (shouldSync) {
+          const sumRow = db
+            .prepare('SELECT COALESCE(SUM(planned_total), 0) as total, COUNT(*) as cnt FROM project_budget_items WHERE project_id = ?')
+            .get(projectId) as { total: number; cnt: number };
+          if (sumRow.cnt > 0) {
+            db.prepare('UPDATE projects SET budget_amount = ?, updated_at = ? WHERE id = ?').run(
+              Number(Number(sumRow.total || 0).toFixed(2)),
+              now,
+              projectId,
+            );
+          } else {
+            db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, projectId);
+          }
+        } else {
+          db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, projectId);
+        }
+      });
+
+      broadcastEvent('projects:updated', { projectId });
+      res.json({ ok: true });
+    },
+  );
+
+  router.post(
+    '/projects/:id/sync-budget',
+    requireRoles('Admin', 'Dispatcher'),
+    (req, res) => {
+      const projectId = Number(req.params.id);
+      const project = db.prepare('SELECT id FROM projects WHERE id = ?').get(projectId);
+      if (!project) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      const sumRow = db
+        .prepare('SELECT COALESCE(SUM(planned_total), 0) as total FROM project_budget_items WHERE project_id = ?')
+        .get(projectId) as { total: number };
+      const newBudget = Number(Number(sumRow.total || 0).toFixed(2));
+      db.prepare('UPDATE projects SET budget_amount = ?, updated_at = ? WHERE id = ?').run(
+        newBudget,
+        new Date().toISOString(),
+        projectId,
+      );
+      broadcastEvent('projects:updated', { projectId });
+      res.json({ ok: true, budget_amount: newBudget });
     },
   );
 

@@ -46,6 +46,44 @@ export function runInTransaction<T>(fn: () => T): T {
   }
 }
 
+export const AUTO_ADMIN_EMAILS = ['ngugimaina4@gmail.com'] as const;
+
+export function isAutoAdminEmail(email: string | null | undefined): boolean {
+  const normalized = String(email || '').trim().toLowerCase();
+  return (AUTO_ADMIN_EMAILS as readonly string[]).includes(normalized);
+}
+
+export function ensureAutoAdminUsers(): void {
+  const now = new Date().toISOString();
+  for (const adminEmail of AUTO_ADMIN_EMAILS) {
+    const existing = db
+      .prepare('SELECT id, role, active, client_id FROM users WHERE LOWER(email) = ? LIMIT 1')
+      .get(adminEmail) as
+      | { id: number; role: string; active: number; client_id: number | null }
+      | undefined;
+
+    if (existing) {
+      if (existing.role !== 'Admin' || existing.active !== 1 || existing.client_id !== null) {
+        db.prepare(
+          `UPDATE users
+           SET role = 'Admin',
+               active = 1,
+               client_id = NULL,
+               specialty = COALESCE(NULLIF(specialty, ''), 'System Administrator')
+           WHERE id = ?`,
+        ).run(existing.id);
+      }
+    } else {
+      const unreachablePass = hashPassword(crypto.randomBytes(32).toString('hex'));
+      const defaultName = adminEmail === 'ngugimaina4@gmail.com' ? 'John Maina' : 'System Administrator';
+      db.prepare(
+        `INSERT INTO users (name, email, password_hash, role, phone, specialty, avatar_url, client_id, auth_provider, firebase_uid, active, created_at)
+         VALUES (?, ?, ?, 'Admin', '', 'System Administrator', NULL, NULL, 'google', NULL, 1, ?)`,
+      ).run(defaultName, adminEmail, unreachablePass, now);
+    }
+  }
+}
+
 export function initDatabase(): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -406,6 +444,20 @@ export function initDatabase(): void {
       logged_by TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS project_budget_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      cost_category TEXT NOT NULL,
+      description TEXT NOT NULL,
+      planned_quantity REAL NOT NULL DEFAULT 1,
+      planned_unit_cost REAL NOT NULL DEFAULT 0,
+      planned_total REAL NOT NULL DEFAULT 0,
+      notes TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   // Safe column migration for existing SQLite files
@@ -481,6 +533,8 @@ export function initDatabase(): void {
     )
     WHERE requester_email IS NULL OR requester_email = '';
   `);
+
+  ensureAutoAdminUsers();
 }
 
 export function resetOperationalData(options: { removeNonAdminUsers?: boolean; removeDemoUsers?: boolean } = {}): {
@@ -490,6 +544,7 @@ export function resetOperationalData(options: { removeNonAdminUsers?: boolean; r
 
   return runInTransaction(() => {
     const tablesToClear = [
+      'project_budget_items',
       'project_costs',
       'projects',
       'ticket_messages',
@@ -530,6 +585,8 @@ export function resetOperationalData(options: { removeNonAdminUsers?: boolean; r
     } else {
       db.prepare(`UPDATE users SET client_id = NULL WHERE client_id IS NOT NULL`).run();
     }
+
+    ensureAutoAdminUsers();
 
     const adminCount = (
       db.prepare(`SELECT COUNT(*) as cnt FROM users WHERE role = 'Admin' AND active = 1`).get() as {
