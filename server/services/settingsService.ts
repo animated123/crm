@@ -1,0 +1,223 @@
+import { db, runInTransaction } from '../db.ts';
+import type { AppSettingsRecord } from '../../shared/types.ts';
+
+function defaultDomainFromHelpdesk(): string {
+  const explicit = process.env.RESEND_RECEIVING_DOMAIN?.trim();
+  if (explicit) return explicit.toLowerCase();
+  const helpdesk = (process.env.HELPDESK_EMAIL || 'helpdesk@codexict.co.ke').trim().toLowerCase();
+  return helpdesk.split('@')[1] || 'codexict.co.ke';
+}
+
+export function getDefaultAppSettings(): AppSettingsRecord {
+  const helpdesk = (process.env.HELPDESK_EMAIL || 'helpdesk@codexict.co.ke').trim().toLowerCase();
+  const receivingDomain = defaultDomainFromHelpdesk();
+  const fromEmail =
+    process.env.RESEND_FROM_EMAIL?.trim() ||
+    process.env.SMTP_FROM?.trim() ||
+    helpdesk;
+
+  return {
+    company_name: 'Codexict CRM',
+    support_portal_title: 'Codexict CRM',
+    default_currency: 'KES',
+    default_tax_rate: 16,
+    default_sla_hours: 4,
+    inbound_provider: 'resend',
+    helpdesk_email: helpdesk,
+    resend_from_email: fromEmail,
+    resend_receiving_domain: receivingDomain,
+    auto_reply_enabled: true,
+    reopen_closed_on_reply: true,
+    google_auth_enabled: true,
+    google_auto_create_users: true,
+    google_auto_provision_role: 'Client',
+    google_allowed_domains: '',
+    updated_at: new Date().toISOString(),
+  };
+}
+
+export function getAppSettings(): AppSettingsRecord {
+  const defaults = getDefaultAppSettings();
+  const rows = db.prepare('SELECT key, value, updated_at FROM app_settings').all() as Array<{
+    key: string;
+    value: string;
+    updated_at: string;
+  }>;
+
+  const map = new Map<string, string>();
+  let latestUpdated = defaults.updated_at;
+  for (const r of rows) {
+    map.set(r.key, r.value);
+    if (r.updated_at) latestUpdated = r.updated_at;
+  }
+
+  const parseBool = (key: string, fallback: boolean): boolean => {
+    if (!map.has(key)) return fallback;
+    return map.get(key) === 'true';
+  };
+  const parseNum = (key: string, fallback: number): number => {
+    if (!map.has(key)) return fallback;
+    const n = Number(map.get(key));
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const parseStr = (key: string, fallback: string): string => {
+    if (!map.has(key)) return fallback;
+    return map.get(key) ?? fallback;
+  };
+
+  const currency = parseStr('default_currency', defaults.default_currency);
+  const validCurrency = (['USD', 'KES', 'EUR', 'GBP'] as const).includes(
+    currency as 'USD' | 'KES' | 'EUR' | 'GBP',
+  )
+    ? (currency as 'USD' | 'KES' | 'EUR' | 'GBP')
+    : defaults.default_currency;
+
+  const inboundProvider =
+    parseStr('inbound_provider', defaults.inbound_provider) === 'imap_fallback'
+      ? 'imap_fallback'
+      : 'resend';
+
+  const autoRoleRaw = parseStr('google_auto_provision_role', defaults.google_auto_provision_role);
+  const autoRole = (['Client', 'Technician', 'Dispatcher'] as const).includes(
+    autoRoleRaw as 'Client' | 'Technician' | 'Dispatcher',
+  )
+    ? (autoRoleRaw as 'Client' | 'Technician' | 'Dispatcher')
+    : 'Client';
+
+  return {
+    company_name: parseStr('company_name', defaults.company_name),
+    support_portal_title: parseStr('support_portal_title', defaults.support_portal_title),
+    default_currency: validCurrency,
+    default_tax_rate: parseNum('default_tax_rate', defaults.default_tax_rate),
+    default_sla_hours: parseNum('default_sla_hours', defaults.default_sla_hours),
+    inbound_provider: inboundProvider,
+    helpdesk_email: parseStr('helpdesk_email', defaults.helpdesk_email).trim().toLowerCase(),
+    resend_from_email: parseStr('resend_from_email', defaults.resend_from_email).trim(),
+    resend_receiving_domain: parseStr(
+      'resend_receiving_domain',
+      defaults.resend_receiving_domain,
+    )
+      .trim()
+      .toLowerCase(),
+    auto_reply_enabled: parseBool('auto_reply_enabled', defaults.auto_reply_enabled),
+    reopen_closed_on_reply: parseBool('reopen_closed_on_reply', defaults.reopen_closed_on_reply),
+    google_auth_enabled: parseBool('google_auth_enabled', defaults.google_auth_enabled),
+    google_auto_create_users: parseBool(
+      'google_auto_create_users',
+      defaults.google_auto_create_users,
+    ),
+    google_auto_provision_role: autoRole,
+    google_allowed_domains: parseStr('google_allowed_domains', defaults.google_allowed_domains),
+    updated_at: rows.length > 0 ? latestUpdated : defaults.updated_at,
+  };
+}
+
+export function updateAppSettings(
+  updates: Partial<Omit<AppSettingsRecord, 'updated_at'>>,
+): AppSettingsRecord {
+  const current = getAppSettings();
+  const next: AppSettingsRecord = {
+    ...current,
+    company_name:
+      updates.company_name !== undefined
+        ? String(updates.company_name).trim().slice(0, 120) || current.company_name
+        : current.company_name,
+    support_portal_title:
+      updates.support_portal_title !== undefined
+        ? String(updates.support_portal_title).trim().slice(0, 80) || current.support_portal_title
+        : current.support_portal_title,
+    default_currency:
+      updates.default_currency &&
+      (['USD', 'KES', 'EUR', 'GBP'] as const).includes(updates.default_currency)
+        ? updates.default_currency
+        : current.default_currency,
+    default_tax_rate:
+      updates.default_tax_rate !== undefined &&
+      Number.isFinite(Number(updates.default_tax_rate)) &&
+      Number(updates.default_tax_rate) >= 0 &&
+      Number(updates.default_tax_rate) <= 100
+        ? Number(updates.default_tax_rate)
+        : current.default_tax_rate,
+    default_sla_hours:
+      updates.default_sla_hours !== undefined &&
+      Number.isFinite(Number(updates.default_sla_hours)) &&
+      Number(updates.default_sla_hours) >= 1 &&
+      Number(updates.default_sla_hours) <= 168
+        ? Number(updates.default_sla_hours)
+        : current.default_sla_hours,
+    inbound_provider:
+      updates.inbound_provider === 'imap_fallback' || updates.inbound_provider === 'resend'
+        ? updates.inbound_provider
+        : current.inbound_provider,
+    helpdesk_email:
+      updates.helpdesk_email !== undefined && String(updates.helpdesk_email).includes('@')
+        ? String(updates.helpdesk_email).trim().toLowerCase()
+        : current.helpdesk_email,
+    resend_from_email:
+      updates.resend_from_email !== undefined && String(updates.resend_from_email).trim().length > 0
+        ? String(updates.resend_from_email).trim()
+        : current.resend_from_email,
+    resend_receiving_domain:
+      updates.resend_receiving_domain !== undefined &&
+      String(updates.resend_receiving_domain).trim().length > 0
+        ? String(updates.resend_receiving_domain).trim().toLowerCase().replace(/^@/, '')
+        : current.resend_receiving_domain,
+    auto_reply_enabled:
+      updates.auto_reply_enabled !== undefined
+        ? Boolean(updates.auto_reply_enabled)
+        : current.auto_reply_enabled,
+    reopen_closed_on_reply:
+      updates.reopen_closed_on_reply !== undefined
+        ? Boolean(updates.reopen_closed_on_reply)
+        : current.reopen_closed_on_reply,
+    google_auth_enabled:
+      updates.google_auth_enabled !== undefined
+        ? Boolean(updates.google_auth_enabled)
+        : current.google_auth_enabled,
+    google_auto_create_users:
+      updates.google_auto_create_users !== undefined
+        ? Boolean(updates.google_auto_create_users)
+        : current.google_auto_create_users,
+    google_auto_provision_role:
+      updates.google_auto_provision_role &&
+      (['Client', 'Technician', 'Dispatcher'] as const).includes(updates.google_auto_provision_role)
+        ? updates.google_auto_provision_role
+        : current.google_auto_provision_role,
+    google_allowed_domains:
+      updates.google_allowed_domains !== undefined
+        ? String(updates.google_allowed_domains).trim().toLowerCase()
+        : current.google_allowed_domains,
+    updated_at: new Date().toISOString(),
+  };
+
+  const now = next.updated_at;
+  runInTransaction(() => {
+    const stmt = db.prepare(
+      `INSERT INTO app_settings (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    );
+    const entries: Array<[string, string]> = [
+      ['company_name', next.company_name],
+      ['support_portal_title', next.support_portal_title],
+      ['default_currency', next.default_currency],
+      ['default_tax_rate', String(next.default_tax_rate)],
+      ['default_sla_hours', String(next.default_sla_hours)],
+      ['inbound_provider', next.inbound_provider],
+      ['helpdesk_email', next.helpdesk_email],
+      ['resend_from_email', next.resend_from_email],
+      ['resend_receiving_domain', next.resend_receiving_domain],
+      ['auto_reply_enabled', String(next.auto_reply_enabled)],
+      ['reopen_closed_on_reply', String(next.reopen_closed_on_reply)],
+      ['google_auth_enabled', String(next.google_auth_enabled)],
+      ['google_auto_create_users', String(next.google_auto_create_users)],
+      ['google_auto_provision_role', next.google_auto_provision_role],
+      ['google_allowed_domains', next.google_allowed_domains],
+    ];
+    for (const [k, v] of entries) {
+      stmt.run(k, v, now);
+    }
+  });
+
+  return next;
+}

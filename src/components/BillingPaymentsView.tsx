@@ -808,7 +808,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
             <div className="space-y-6 p-8 text-xs">
               <div className="flex items-start justify-between border-b border-slate-200 pb-5">
                 <div>
-                  <div className="font-display text-xl font-bold text-slate-900">FieldGrid</div>
+                  <div className="font-display text-xl font-bold text-slate-900">Codexict CRM</div>
                   <div className="mt-1 text-slate-500">
                     ICT Infrastructure &amp; Field Engineering Services
                   </div>

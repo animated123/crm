@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import express, { type Request, type Response, type Router } from 'express';
-import { db, runInTransaction, verifyPassword } from './db.ts';
+import { db, hashPassword, resetOperationalData, runInTransaction, verifyPassword } from './db.ts';
 import {
   requireAuth,
   requireRoles,
@@ -12,6 +12,11 @@ import {
   checkSlaCutoffsAndNotify,
   dispatchTicketNotification,
 } from './services/emailService.ts';
+import {
+  getFirebaseRuntimeStatus,
+  verifyFirebaseGoogleIdToken,
+} from './services/firebaseAuthService.ts';
+import { getAppSettings, updateAppSettings } from './services/settingsService.ts';
 import {
   createGatewayPaymentSession,
   recordPaymentAndUpdateInvoice,
@@ -33,11 +38,110 @@ import type {
   CommercialLineItem,
   JobcardChecklistItem,
   JobcardPhotoItem,
+  ProjectCategory,
+  ProjectCostApprovalStatus,
+  ProjectCostCategory,
+  ProjectCostEntryRecord,
+  ProjectRecord,
+  ProjectStatus,
   TicketMessageAttachment,
   TicketMessageRecord,
   UserAccount,
   UserRole,
 } from '../shared/types.ts';
+
+const PROJECT_CATEGORIES: ProjectCategory[] = [
+  'Infrastructure',
+  'Security / CCTV',
+  'Networking',
+  'Fiber & Cabling',
+  'Power & UPS',
+  'Managed Rollout',
+];
+
+const PROJECT_STATUSES: ProjectStatus[] = [
+  'Planning',
+  'In Progress',
+  'On Hold',
+  'Completed',
+  'Cancelled',
+];
+
+const PROJECT_COST_CATEGORIES: ProjectCostCategory[] = [
+  'Hardware & Materials',
+  'Field Labor',
+  'Subcontractor',
+  'Travel & Logistics',
+  'Software & Licensing',
+  'Misc / Contingency',
+];
+
+const PROJECT_COST_APPROVALS: ProjectCostApprovalStatus[] = [
+  'Approved',
+  'Pending',
+  'Reimbursed',
+];
+
+function hydrateProject(row: Record<string, unknown>, includeCosts = false): ProjectRecord {
+  const projectId = Number(row.id);
+  const costs = db
+    .prepare(
+      `SELECT pc.*, s.sku as stock_sku, s.name as stock_item_name
+       FROM project_costs pc
+       LEFT JOIN stock_items s ON s.id = pc.stock_item_id
+       WHERE pc.project_id = ?
+       ORDER BY pc.incurred_date DESC, pc.id DESC`,
+    )
+    .all(projectId) as unknown as ProjectCostEntryRecord[];
+
+  let actualCost = 0;
+  let billableCost = 0;
+  let nonBillableCost = 0;
+  const breakdownMap = new Map<ProjectCostCategory, number>();
+  for (const cat of PROJECT_COST_CATEGORIES) {
+    breakdownMap.set(cat, 0);
+  }
+
+  for (const c of costs) {
+    const amt = Number(c.total_cost || 0);
+    actualCost += amt;
+    if (c.billable === 1) billableCost += amt;
+    else nonBillableCost += amt;
+    const cat = PROJECT_COST_CATEGORIES.includes(c.cost_category)
+      ? c.cost_category
+      : 'Misc / Contingency';
+    breakdownMap.set(cat, Number(((breakdownMap.get(cat) || 0) + amt).toFixed(2)));
+  }
+
+  actualCost = Number(actualCost.toFixed(2));
+  billableCost = Number(billableCost.toFixed(2));
+  nonBillableCost = Number(nonBillableCost.toFixed(2));
+  const budgetAmount = Number(row.budget_amount || 0);
+  const contractValue = Number(row.contract_value || 0);
+  const budgetRemaining = Number((budgetAmount - actualCost).toFixed(2));
+  const budgetUtilizationPct =
+    budgetAmount > 0 ? Number(((actualCost / budgetAmount) * 100).toFixed(1)) : 0;
+  const grossMarginAmount = Number((contractValue - actualCost).toFixed(2));
+  const grossMarginPct =
+    contractValue > 0 ? Number(((grossMarginAmount / contractValue) * 100).toFixed(1)) : 0;
+
+  return {
+    ...(row as unknown as ProjectRecord),
+    actual_cost: actualCost,
+    billable_cost: billableCost,
+    non_billable_cost: nonBillableCost,
+    entry_count: costs.length,
+    budget_remaining: budgetRemaining,
+    budget_utilization_pct: budgetUtilizationPct,
+    gross_margin_amount: grossMarginAmount,
+    gross_margin_pct: grossMarginPct,
+    cost_breakdown: PROJECT_COST_CATEGORIES.map((category) => ({
+      category,
+      amount: breakdownMap.get(category) || 0,
+    })),
+    ...(includeCosts ? { costs } : {}),
+  };
+}
 
 function computeTicketOverdue(status: string, slaCutoffAt: string): boolean {
   if (status === 'Completed' || status === 'Closed') return false;
@@ -155,7 +259,7 @@ export function createApiRouter(): Router {
 
   // Healthcheck for web & mobile clients
   router.get('/health', (_req, res) => {
-    res.json({ ok: true, service: 'fieldgrid-crm', timestamp: new Date().toISOString() });
+    res.json({ ok: true, service: 'codexict-crm', timestamp: new Date().toISOString() });
   });
 
   // ── Auth ───────────────────────────────────────────────────────────────────
@@ -180,25 +284,283 @@ export function createApiRouter(): Router {
     res.json({ token, user });
   });
 
-  router.post('/auth/demo-session', (req, res) => {
-    const requestedRole = String(req.body?.role || 'Admin') as UserRole;
-    const allowed: UserRole[] = ['Admin', 'Dispatcher', 'Technician', 'Client'];
-    if (!allowed.includes(requestedRole)) {
-      res.status(400).json({ error: 'Invalid role specified.' });
-      return;
-    }
-    const row = db
-      .prepare(
-        'SELECT id, name, email, role, phone, specialty, avatar_url, client_id, active, created_at FROM users WHERE role = ? AND active = 1 ORDER BY id ASC LIMIT 1',
-      )
-      .get(requestedRole) as UserAccount | undefined;
+  router.post('/auth/demo-session', (_req, res) => {
+    res.status(403).json({
+      error: 'Direct demo login has been disabled. Please sign in with your account credentials or Google.',
+    });
+  });
 
-    if (!row) {
-      res.status(404).json({ error: `No active user found for role ${requestedRole}` });
+  router.post('/auth/register', (req, res) => {
+    const name = String(req.body?.name || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const companyNameInput = String(req.body?.company_name || '').trim();
+    const phone = String(req.body?.phone || '').trim();
+
+    if (!name || name.length < 2) {
+      res.status(400).json({ error: 'Full name (at least 2 characters) is required.' });
       return;
     }
-    const token = signToken(row);
-    res.json({ token, user: row });
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'A valid email address is required.' });
+      return;
+    }
+    if (!password || password.length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+      return;
+    }
+
+    const existing = db
+      .prepare('SELECT id FROM users WHERE LOWER(email) = ?')
+      .get(email) as { id: number } | undefined;
+    if (existing) {
+      res.status(409).json({ error: `An account with email ${email} already exists.` });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const passwordHash = hashPassword(password);
+
+    const createdUser = runInTransaction(() => {
+      let clientId: number | null = null;
+      const matchedClient = db
+        .prepare('SELECT id FROM clients WHERE LOWER(email) = ? LIMIT 1')
+        .get(email) as { id: number } | undefined;
+
+      if (matchedClient) {
+        clientId = matchedClient.id;
+      } else {
+        const clientCnt = (db.prepare('SELECT COUNT(*) as cnt FROM clients').get() as { cnt: number }).cnt;
+        const clientCode = `CL-${1001 + clientCnt}`;
+        const clientDisplayName = companyNameInput || name;
+        const clientType = companyNameInput ? 'Corporate' : 'Individual';
+        const insClient = db
+          .prepare(
+            `INSERT INTO clients (client_code, type, name, contact_person, email, phone, tax_id, billing_address, payment_terms, notes, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, '', 'Self-registered via portal', 'Net 15', 'Registered via Client Sign Up', ?)`,
+          )
+          .run(clientCode, clientType, clientDisplayName, name, email, phone || 'Pending', now);
+        clientId = Number(insClient.lastInsertRowid);
+        db.prepare(
+          `INSERT INTO sites (client_id, name, branch_code, address, city, site_contact, site_phone, access_notes, created_at)
+           VALUES (?, 'Primary Site', 'MAIN', 'Pending address update', 'Nairobi', ?, ?, 'Created on client sign up', ?)`,
+        ).run(clientId, name, phone || '', now);
+      }
+
+      const insUser = db
+        .prepare(
+          `INSERT INTO users (name, email, password_hash, role, phone, specialty, avatar_url, client_id, auth_provider, active, created_at)
+           VALUES (?, ?, ?, 'Client', ?, 'Client Portal User', NULL, ?, 'local', 1, ?)`,
+        )
+        .run(name, email, passwordHash, phone, clientId, now);
+
+      return db
+        .prepare(
+          `SELECT id, name, email, role, phone, specialty, avatar_url, client_id, auth_provider, firebase_uid, active, created_at
+           FROM users WHERE id = ?`,
+        )
+        .get(Number(insUser.lastInsertRowid)) as unknown as UserAccount;
+    });
+
+    broadcastEvent('users:updated', { userId: createdUser.id });
+    const token = signToken(createdUser);
+    res.status(201).json({ token, user: createdUser });
+  });
+
+  router.post('/auth/setup-admin', (req, res) => {
+    const totalUsers = (db.prepare('SELECT COUNT(*) as cnt FROM users').get() as { cnt: number }).cnt;
+    if (totalUsers > 0) {
+      res.status(403).json({
+        error: 'Initial admin setup is locked because at least one system user already exists.',
+      });
+      return;
+    }
+
+    const name = String(req.body?.name || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Valid administrator name and email are required.' });
+      return;
+    }
+    if (!password || password.length < 8) {
+      res.status(400).json({ error: 'Administrator password must be at least 8 characters.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const ins = db
+      .prepare(
+        `INSERT INTO users (name, email, password_hash, role, phone, specialty, avatar_url, client_id, auth_provider, active, created_at)
+         VALUES (?, ?, ?, 'Admin', '', 'System Administrator', NULL, NULL, 'local', 1, ?)`,
+      )
+      .run(name, email, hashPassword(password), now);
+
+    const createdUser = db
+      .prepare(
+        `SELECT id, name, email, role, phone, specialty, avatar_url, client_id, auth_provider, firebase_uid, active, created_at
+         FROM users WHERE id = ?`,
+      )
+      .get(Number(ins.lastInsertRowid)) as unknown as UserAccount;
+
+    const token = signToken(createdUser);
+    res.status(201).json({ token, user: createdUser });
+  });
+
+  router.get('/auth/config', (_req, res) => {
+    const settings = getAppSettings();
+    const fb = getFirebaseRuntimeStatus();
+    const userCount = (db.prepare('SELECT COUNT(*) as cnt FROM users').get() as { cnt: number }).cnt;
+    res.json({
+      google_auth_enabled: settings.google_auth_enabled && fb.firebase_configured,
+      firebase_configured: fb.firebase_configured,
+      needs_admin_setup: userCount === 0,
+      company_name: settings.company_name,
+      support_portal_title: settings.support_portal_title,
+      default_currency: settings.default_currency,
+      default_tax_rate: settings.default_tax_rate,
+      default_sla_hours: settings.default_sla_hours,
+    });
+  });
+
+  router.post('/auth/firebase-google', async (req, res) => {
+    const idToken = String(req.body?.idToken || '').trim();
+    if (!idToken) {
+      res.status(400).json({ error: 'Firebase ID token is required.' });
+      return;
+    }
+
+    const settings = getAppSettings();
+    if (!settings.google_auth_enabled) {
+      res.status(403).json({ error: 'Google Sign-In is currently disabled in App Settings.' });
+      return;
+    }
+
+    let verified;
+    try {
+      verified = await verifyFirebaseGoogleIdToken(idToken);
+    } catch (err) {
+      res.status(401).json({
+        error: err instanceof Error ? err.message : 'Invalid Firebase Google token.',
+      });
+      return;
+    }
+
+    const existing = db
+      .prepare(
+        `SELECT id, name, email, role, phone, specialty, avatar_url, client_id, auth_provider, firebase_uid, active, created_at
+         FROM users WHERE LOWER(email) = ? LIMIT 1`,
+      )
+      .get(verified.email) as UserAccount | undefined;
+
+    if (existing) {
+      if (existing.active !== 1) {
+        res.status(403).json({ error: 'This user account has been deactivated by an administrator.' });
+        return;
+      }
+
+      const nextProvider =
+        existing.auth_provider === 'local' ? 'hybrid' : existing.auth_provider || 'google';
+      db.prepare(
+        `UPDATE users
+         SET firebase_uid = ?,
+             avatar_url = COALESCE(NULLIF(avatar_url, ''), ?),
+             auth_provider = ?
+         WHERE id = ?`,
+      ).run(verified.uid, verified.picture, nextProvider, existing.id);
+
+      const updatedUser = db
+        .prepare(
+          `SELECT id, name, email, role, phone, specialty, avatar_url, client_id, auth_provider, firebase_uid, active, created_at
+           FROM users WHERE id = ?`,
+        )
+        .get(existing.id) as unknown as UserAccount;
+
+      const token = signToken(updatedUser);
+      res.json({ token, user: updatedUser });
+      return;
+    }
+
+    const allowedDomainsRaw = settings.google_allowed_domains.trim();
+    if (allowedDomainsRaw) {
+      const allowedList = allowedDomainsRaw
+        .split(',')
+        .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
+        .filter(Boolean);
+      const emailDomain = verified.email.split('@')[1] || '';
+      if (allowedList.length > 0 && !allowedList.includes(emailDomain)) {
+        res.status(403).json({
+          error: `Google domain '${emailDomain}' is not permitted by organization sign-in settings.`,
+        });
+        return;
+      }
+    }
+
+    if (!settings.google_auto_create_users) {
+      res.status(403).json({
+        error: `No Codexict CRM account exists for ${verified.email}. Ask an Admin to create your system user in Settings.`,
+      });
+      return;
+    }
+
+    const createdUser = runInTransaction(() => {
+      const role = settings.google_auto_provision_role;
+      let clientId: number | null = null;
+      const now = new Date().toISOString();
+
+      if (role === 'Client') {
+        const matchedClient = db
+          .prepare('SELECT id FROM clients WHERE LOWER(email) = ? LIMIT 1')
+          .get(verified.email) as { id: number } | undefined;
+        if (matchedClient) {
+          clientId = matchedClient.id;
+        } else {
+          const clientCnt = (db.prepare('SELECT COUNT(*) as cnt FROM clients').get() as { cnt: number }).cnt;
+          const clientCode = `CL-${1001 + clientCnt}`;
+          const insClient = db
+            .prepare(
+              `INSERT INTO clients (client_code, type, name, contact_person, email, phone, tax_id, billing_address, payment_terms, notes, created_at)
+               VALUES (?, 'Individual', ?, ?, ?, 'Pending', '', 'Registered via Google Sign-In', 'Net 15', 'Auto-created via Firebase Google Sign-In', ?)`,
+            )
+            .run(clientCode, verified.name, verified.name, verified.email, now);
+          clientId = Number(insClient.lastInsertRowid);
+          db.prepare(
+            `INSERT INTO sites (client_id, name, branch_code, address, city, site_contact, site_phone, access_notes, created_at)
+             VALUES (?, 'Primary Site', 'MAIN', 'Pending address update', 'Nairobi', ?, '', 'Created on Google Sign-In', ?)`,
+          ).run(clientId, verified.name, now);
+        }
+      }
+
+      const unreachablePass = hashPassword(crypto.randomBytes(32).toString('hex'));
+      const insUser = db
+        .prepare(
+          `INSERT INTO users (name, email, password_hash, role, phone, specialty, avatar_url, client_id, auth_provider, firebase_uid, active, created_at)
+           VALUES (?, ?, ?, ?, '', ?, ?, ?, 'google', ?, 1, ?)`,
+        )
+        .run(
+          verified.name,
+          verified.email,
+          unreachablePass,
+          role,
+          role === 'Client' ? 'Client Portal User' : 'Field Operations',
+          verified.picture,
+          clientId,
+          verified.uid,
+          now,
+        );
+
+      return db
+        .prepare(
+          `SELECT id, name, email, role, phone, specialty, avatar_url, client_id, auth_provider, firebase_uid, active, created_at
+           FROM users WHERE id = ?`,
+        )
+        .get(Number(insUser.lastInsertRowid)) as unknown as UserAccount;
+    });
+
+    broadcastEvent('users:updated', { userId: createdUser.id });
+    const token = signToken(createdUser);
+    res.status(201).json({ token, user: createdUser });
   });
 
   router.get('/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -318,6 +680,269 @@ export function createApiRouter(): Router {
   // All routes below require valid Bearer authentication
   router.use(requireAuth);
 
+  // ── Admin: System Users Management ─────────────────────────────────────────
+  router.get('/users', requireRoles('Admin'), (_req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT u.id, u.name, u.email, u.role, u.phone, u.specialty, u.avatar_url, u.client_id,
+                c.name as client_name, u.auth_provider, u.firebase_uid, u.active, u.created_at
+         FROM users u
+         LEFT JOIN clients c ON c.id = u.client_id
+         ORDER BY u.id DESC`,
+      )
+      .all();
+    res.json({ items: rows });
+  });
+
+  router.post('/users', requireRoles('Admin'), (req, res) => {
+    const name = String(req.body?.name || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const role = String(req.body?.role || 'Technician') as UserRole;
+    const phone = String(req.body?.phone || '').trim();
+    const specialty = String(req.body?.specialty || '').trim();
+    const password = String(req.body?.password || '');
+    const authMode = req.body?.auth_provider === 'google' ? 'google' : password ? 'local' : 'google';
+    const rawClientId = req.body?.client_id ? Number(req.body.client_id) : null;
+
+    if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Valid full name and email address are required.' });
+      return;
+    }
+    const allowedRoles: UserRole[] = ['Admin', 'Dispatcher', 'Technician', 'Client'];
+    if (!allowedRoles.includes(role)) {
+      res.status(400).json({ error: 'Role must be Admin, Dispatcher, Technician, or Client.' });
+      return;
+    }
+    if (password && password.length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters when specified.' });
+      return;
+    }
+
+    const existingEmail = db
+      .prepare('SELECT id FROM users WHERE LOWER(email) = ?')
+      .get(email) as { id: number } | undefined;
+    if (existingEmail) {
+      res.status(409).json({ error: `A system user with email ${email} already exists.` });
+      return;
+    }
+
+    if (role === 'Client' && rawClientId) {
+      const cl = db.prepare('SELECT id FROM clients WHERE id = ?').get(rawClientId);
+      if (!cl) {
+        res.status(404).json({ error: 'Selected client account was not found.' });
+        return;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const passwordHash = password
+      ? hashPassword(password)
+      : hashPassword(crypto.randomBytes(32).toString('hex'));
+
+    const createdUser = runInTransaction(() => {
+      let resolvedClientId = role === 'Client' ? rawClientId : null;
+      if (role === 'Client' && !resolvedClientId) {
+        const matchedClient = db
+          .prepare('SELECT id FROM clients WHERE LOWER(email) = ? LIMIT 1')
+          .get(email) as { id: number } | undefined;
+        if (matchedClient) {
+          resolvedClientId = matchedClient.id;
+        } else {
+          const clientCnt = (db.prepare('SELECT COUNT(*) as cnt FROM clients').get() as { cnt: number }).cnt;
+          const insClient = db
+            .prepare(
+              `INSERT INTO clients (client_code, type, name, contact_person, email, phone, tax_id, billing_address, payment_terms, notes, created_at)
+               VALUES (?, 'Individual', ?, ?, ?, ?, '', 'Created from System User setup', 'Net 15', '', ?)`,
+            )
+            .run(`CL-${1001 + clientCnt}`, name, name, email, phone || 'Pending', now);
+          resolvedClientId = Number(insClient.lastInsertRowid);
+          db.prepare(
+            `INSERT INTO sites (client_id, name, branch_code, address, city, site_contact, site_phone, access_notes, created_at)
+             VALUES (?, 'Primary Site', 'MAIN', 'Pending verification', 'Nairobi', ?, ?, '', ?)`,
+          ).run(resolvedClientId, name, phone || '', now);
+        }
+      }
+
+      const ins = db
+        .prepare(
+          `INSERT INTO users (name, email, password_hash, role, phone, specialty, avatar_url, client_id, auth_provider, firebase_uid, active, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 1, ?)`,
+        )
+        .run(
+          name,
+          email,
+          passwordHash,
+          role,
+          phone,
+          specialty || (role === 'Client' ? 'Client Portal User' : `${role} Staff`),
+          resolvedClientId,
+          authMode,
+          now,
+        );
+
+      return db
+        .prepare(
+          `SELECT u.id, u.name, u.email, u.role, u.phone, u.specialty, u.avatar_url, u.client_id,
+                  c.name as client_name, u.auth_provider, u.firebase_uid, u.active, u.created_at
+           FROM users u LEFT JOIN clients c ON c.id = u.client_id
+           WHERE u.id = ?`,
+        )
+        .get(Number(ins.lastInsertRowid)) as unknown as UserAccount;
+    });
+
+    broadcastEvent('users:updated', { userId: createdUser.id });
+    res.status(201).json({ item: createdUser });
+  });
+
+  router.patch('/users/:id', requireRoles('Admin'), (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    const existing = db
+      .prepare('SELECT * FROM users WHERE id = ?')
+      .get(id) as (UserAccount & { password_hash: string }) | undefined;
+
+    if (!existing) {
+      res.status(404).json({ error: 'System user not found.' });
+      return;
+    }
+
+    const { name, role, phone, specialty, client_id, active, password } = req.body || {};
+    const nextRole = (role || existing.role) as UserRole;
+    if (!(['Admin', 'Dispatcher', 'Technician', 'Client'] as UserRole[]).includes(nextRole)) {
+      res.status(400).json({ error: 'Invalid role specified.' });
+      return;
+    }
+
+    const nextActive = active !== undefined ? (active ? 1 : 0) : existing.active;
+    if (req.user!.id === id && (nextActive === 0 || nextRole !== 'Admin')) {
+      res.status(400).json({ error: 'You cannot deactivate or demote your own Admin account.' });
+      return;
+    }
+
+    if (password !== undefined && String(password).length > 0 && String(password).length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters.' });
+      return;
+    }
+
+    const nextPasswordHash =
+      password && String(password).length >= 8
+        ? hashPassword(String(password))
+        : existing.password_hash;
+    const nextProvider =
+      password && String(password).length >= 8 && existing.auth_provider === 'google'
+        ? 'hybrid'
+        : existing.auth_provider || 'local';
+    const nextClientId =
+      nextRole === 'Client'
+        ? client_id !== undefined
+          ? client_id
+            ? Number(client_id)
+            : existing.client_id
+          : existing.client_id
+        : null;
+
+    db.prepare(
+      `UPDATE users
+       SET name = ?, role = ?, phone = ?, specialty = ?, client_id = ?, active = ?, password_hash = ?, auth_provider = ?
+       WHERE id = ?`,
+    ).run(
+      name !== undefined ? String(name).trim() || existing.name : existing.name,
+      nextRole,
+      phone !== undefined ? String(phone).trim() : existing.phone,
+      specialty !== undefined ? String(specialty).trim() : existing.specialty,
+      nextClientId,
+      nextActive,
+      nextPasswordHash,
+      nextProvider,
+      id,
+    );
+
+    const updated = db
+      .prepare(
+        `SELECT u.id, u.name, u.email, u.role, u.phone, u.specialty, u.avatar_url, u.client_id,
+                c.name as client_name, u.auth_provider, u.firebase_uid, u.active, u.created_at
+         FROM users u LEFT JOIN clients c ON c.id = u.client_id
+         WHERE u.id = ?`,
+      )
+      .get(id) as unknown as UserAccount;
+
+    broadcastEvent('users:updated', { userId: id });
+    res.json({ item: updated });
+  });
+
+  // ── Admin: App Settings, Firebase & Resend Inbound Configuration ───────────
+  router.get('/settings', requireRoles('Admin'), (_req, res) => {
+    const settings = getAppSettings();
+    const fb = getFirebaseRuntimeStatus();
+    const inbound = getInboundEmailConfigStatus();
+    res.json({
+      settings,
+      status: {
+        firebase_configured: fb.firebase_configured,
+        firebase_project_id: fb.firebase_project_id,
+        firebase_auth_domain: fb.firebase_auth_domain,
+        resend_api_configured: inbound.resend_api_configured,
+        resend_webhook_configured: inbound.resend_webhook_configured,
+        resend_webhook_url: inbound.resend_webhook_url,
+      },
+    });
+  });
+
+  router.patch('/settings', requireRoles('Admin'), (req, res) => {
+    const updated = updateAppSettings(req.body || {});
+    const fb = getFirebaseRuntimeStatus();
+    const inbound = getInboundEmailConfigStatus();
+    broadcastEvent('settings:updated', { updated_at: updated.updated_at });
+    res.json({
+      settings: updated,
+      status: {
+        firebase_configured: fb.firebase_configured,
+        firebase_project_id: fb.firebase_project_id,
+        firebase_auth_domain: fb.firebase_auth_domain,
+        resend_api_configured: inbound.resend_api_configured,
+        resend_webhook_configured: inbound.resend_webhook_configured,
+        resend_webhook_url: inbound.resend_webhook_url,
+      },
+    });
+  });
+
+  router.post('/settings/test-resend', requireRoles('Admin'), async (req: AuthenticatedRequest, res) => {
+    const recipientEmail = String(req.body?.recipient_email || req.user!.email)
+      .trim()
+      .toLowerCase();
+    if (!recipientEmail || !recipientEmail.includes('@')) {
+      res.status(400).json({ error: 'Valid recipient email is required.' });
+      return;
+    }
+    const settings = getAppSettings();
+    const replyToAddr = `support+TKT-TEST@${settings.resend_receiving_domain}`;
+    const result = await dispatchTicketNotification({
+      ticketId: null,
+      ticketCode: 'TKT-TEST',
+      recipientEmail,
+      recipientName: req.user!.name,
+      eventType: 'RESEND_SETTINGS_TEST',
+      subject: `[TKT-TEST] ${settings.support_portal_title} Resend Email Verification`,
+      bodyText: `This test confirms outbound delivery from ${settings.resend_from_email} with Reply-To set to ${replyToAddr} for Resend inbound routing (${settings.helpdesk_email}).`,
+      replyTo: replyToAddr,
+    });
+    res.json({ item: result });
+  });
+
+  router.post('/settings/reset-data', requireRoles('Admin'), (req, res) => {
+    const confirmText = String(req.body?.confirm || '').trim().toUpperCase();
+    if (confirmText !== 'RESET') {
+      res.status(400).json({ error: 'Type RESET to confirm clearing operational workspace records.' });
+      return;
+    }
+    const keepStaff = req.body?.keep_staff === true;
+    const result = resetOperationalData({
+      removeNonAdminUsers: !keepStaff,
+      removeDemoUsers: true,
+    });
+    broadcastEvent('workspace:reset', { remaining_admins: result.remaining_admins });
+    res.json({ ok: true, ...result });
+  });
+
   // ── Dashboard Summary ──────────────────────────────────────────────────────
   router.get('/dashboard/summary', (req: AuthenticatedRequest, res) => {
     const user = req.user!;
@@ -335,7 +960,17 @@ export function createApiRouter(): Router {
     let overdueTickets = 0;
     let approachingCutoff = 0;
 
+    const stageCounts = new Map<string, number>([
+      ['New', 0],
+      ['Assigned', 0],
+      ['En Route / In Progress', 0],
+      ['Awaiting Parts / On Hold', 0],
+      ['Completed', 0],
+      ['Closed', 0],
+    ]);
+
     for (const t of ticketRows) {
+      stageCounts.set(t.status, (stageCounts.get(t.status) || 0) + 1);
       if (t.status !== 'Completed' && t.status !== 'Closed') {
         openTickets++;
         const diffMin = (new Date(t.sla_cutoff_at).getTime() - nowMs) / 60_000;
@@ -360,13 +995,43 @@ export function createApiRouter(): Router {
             .get()
     ) as { cnt: number };
 
-    const lowStockCount = (
-      db
-        .prepare(
-          'SELECT COUNT(*) as cnt FROM stock_items WHERE (qty_on_hand - qty_reserved) <= reorder_level',
-        )
-        .get() as { cnt: number }
-    ).cnt;
+    const stockRows = isClient
+      ? []
+      : (db
+          .prepare(
+            'SELECT category, unit_cost, qty_on_hand, qty_reserved, reorder_level FROM stock_items',
+          )
+          .all() as Array<{
+          category: string;
+          unit_cost: number;
+          qty_on_hand: number;
+          qty_reserved: number;
+          reorder_level: number;
+        }>);
+
+    let lowStockCount = 0;
+    let totalInventoryCostValue = 0;
+    const invCatMap = new Map<
+      string,
+      { category: string; sku_count: number; stock_value: number; low_stock_count: number }
+    >();
+
+    for (const item of stockRows) {
+      const isLow = item.qty_on_hand - item.qty_reserved <= item.reorder_level;
+      if (isLow) lowStockCount++;
+      const val = Number((item.qty_on_hand * item.unit_cost).toFixed(2));
+      totalInventoryCostValue += val;
+      const existing = invCatMap.get(item.category) || {
+        category: item.category,
+        sku_count: 0,
+        stock_value: 0,
+        low_stock_count: 0,
+      };
+      existing.sku_count += 1;
+      existing.stock_value = Number((existing.stock_value + val).toFixed(2));
+      if (isLow) existing.low_stock_count += 1;
+      invCatMap.set(item.category, existing);
+    }
 
     const invAgg = (
       isClient
@@ -383,6 +1048,58 @@ export function createApiRouter(): Router {
             )
             .get()
     ) as { due: number; paid: number };
+
+    const invoiceBreakdownRows = (
+      isClient
+        ? db
+            .prepare(
+              `SELECT status, COALESCE(SUM(total_amount), 0) as amount, COUNT(*) as count
+               FROM invoices WHERE client_id = ? GROUP BY status`,
+            )
+            .all(clientId)
+        : db
+            .prepare(
+              `SELECT status, COALESCE(SUM(total_amount), 0) as amount, COUNT(*) as count
+               FROM invoices GROUP BY status`,
+            )
+            .all()
+    ) as Array<{ status: string; amount: number; count: number }>;
+
+    const projectComparison = isClient
+      ? []
+      : (db
+          .prepare(
+            `SELECT p.project_code, p.title, p.budget_amount, p.contract_value, p.status,
+                    COALESCE(SUM(pc.total_cost), 0) as actual_cost
+             FROM projects p
+             LEFT JOIN project_costs pc ON pc.project_id = p.id
+             GROUP BY p.id
+             ORDER BY p.updated_at DESC
+             LIMIT 6`,
+          )
+          .all() as Array<{
+          project_code: string;
+          title: string;
+          budget_amount: number;
+          contract_value: number;
+          status: string;
+          actual_cost: number;
+        }>);
+
+    const projectTotals = isClient
+      ? { total_projects: 0, total_budget: 0, total_actual: 0 }
+      : (db
+          .prepare(
+            `SELECT COUNT(DISTINCT p.id) as total_projects,
+                    COALESCE((SELECT SUM(budget_amount) FROM projects), 0) as total_budget,
+                    COALESCE((SELECT SUM(total_cost) FROM project_costs), 0) as total_actual
+             FROM projects p`,
+          )
+          .get() as { total_projects: number; total_budget: number; total_actual: number });
+
+    const totalClients = isClient
+      ? 1
+      : (db.prepare('SELECT COUNT(*) as cnt FROM clients').get() as { cnt: number }).cnt;
 
     const expiringAmcs = (
       isClient
@@ -409,6 +1126,29 @@ export function createApiRouter(): Router {
       outstanding_balance: Number(invAgg.due.toFixed(2)),
       monthly_collected: Number(invAgg.paid.toFixed(2)),
       expiring_amcs: expiringAmcs.cnt,
+      total_tickets: ticketRows.length,
+      total_clients: totalClients,
+      total_projects: projectTotals.total_projects,
+      total_project_budget: Number(projectTotals.total_budget.toFixed(2)),
+      total_project_actual_cost: Number(projectTotals.total_actual.toFixed(2)),
+      total_inventory_cost_value: Number(totalInventoryCostValue.toFixed(2)),
+      ticket_stages: Array.from(stageCounts.entries()).map(([stage, count]) => ({ stage, count })),
+      invoice_breakdown: invoiceBreakdownRows.map((r) => ({
+        status: r.status,
+        amount: Number(Number(r.amount || 0).toFixed(2)),
+        count: Number(r.count || 0),
+      })),
+      project_comparison: projectComparison.map((p) => ({
+        project_code: p.project_code,
+        title: p.title,
+        budget_amount: Number(Number(p.budget_amount || 0).toFixed(2)),
+        actual_cost: Number(Number(p.actual_cost || 0).toFixed(2)),
+        contract_value: Number(Number(p.contract_value || 0).toFixed(2)),
+        status: p.status,
+      })),
+      inventory_categories: Array.from(invCatMap.values()).sort(
+        (a, b) => b.stock_value - a.stock_value,
+      ),
     });
   });
 
@@ -1753,7 +2493,7 @@ export function createApiRouter(): Router {
 
     db.prepare(
       `INSERT INTO ticket_messages (ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
-       VALUES (?, 'outbound', 0, ?, 'FieldGrid Support Desk', ?, ?, ?, ?, ?, '[]', ?)`,
+       VALUES (?, 'outbound', 0, ?, 'Codexict CRM Support Desk', ?, ?, ?, ?, ?, '[]', ?)`,
     ).run(
       created.ticketId,
       replyToAddr,
@@ -1908,7 +2648,7 @@ export function createApiRouter(): Router {
           recipientName: ticket.client_contact || ticket.client_name,
           eventType: 'TICKET_AGENT_REPLY',
           subject: subjectLine,
-          bodyText: `${rawBody}\n\n— ${user.name}, FieldGrid Support\nReply directly to ${replyToAddr} to continue this thread.`,
+          bodyText: `${rawBody}\n\n— ${user.name}, Codexict CRM Support\nReply directly to ${replyToAddr} to continue this thread.`,
           replyTo: replyToAddr,
           messageId: newMsgId,
           inReplyTo: threadHeaders.inReplyTo,
@@ -2558,6 +3298,615 @@ export function createApiRouter(): Router {
     async (_req, res) => {
       const result = await pollImapHelpdeskInbox();
       res.json({ ...result, config: getInboundEmailConfigStatus() });
+    },
+  );
+
+  // ── Project Cost Tracker ───────────────────────────────────────────────────
+  router.get('/projects', requireRoles('Admin', 'Dispatcher', 'Technician'), (_req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT p.*, c.name as client_name, s.name as site_name,
+                q.quote_number, i.invoice_number, u.name as project_manager_name
+         FROM projects p
+         JOIN clients c ON c.id = p.client_id
+         JOIN sites s ON s.id = p.site_id
+         LEFT JOIN quotes q ON q.id = p.quote_id
+         LEFT JOIN invoices i ON i.id = p.invoice_id
+         LEFT JOIN users u ON u.id = p.project_manager_id
+         ORDER BY p.id DESC`,
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const items = rows.map((row) => hydrateProject(row, true));
+    res.json({ items });
+  });
+
+  router.get('/projects/:id', requireRoles('Admin', 'Dispatcher', 'Technician'), (req, res) => {
+    const id = Number(req.params.id);
+    const row = db
+      .prepare(
+        `SELECT p.*, c.name as client_name, s.name as site_name,
+                q.quote_number, i.invoice_number, u.name as project_manager_name
+         FROM projects p
+         JOIN clients c ON c.id = p.client_id
+         JOIN sites s ON s.id = p.site_id
+         LEFT JOIN quotes q ON q.id = p.quote_id
+         LEFT JOIN invoices i ON i.id = p.invoice_id
+         LEFT JOIN users u ON u.id = p.project_manager_id
+         WHERE p.id = ?`,
+      )
+      .get(id) as Record<string, unknown> | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    res.json({ item: hydrateProject(row, true) });
+  });
+
+  router.post('/projects', requireRoles('Admin', 'Dispatcher'), (req: AuthenticatedRequest, res) => {
+    const {
+      client_id,
+      site_id,
+      quote_id,
+      invoice_id,
+      project_manager_id,
+      title,
+      description,
+      category,
+      status,
+      start_date,
+      target_end_date,
+      budget_amount,
+      contract_value,
+      notes,
+    } = req.body || {};
+
+    const clientId = Number(client_id);
+    const siteId = Number(site_id);
+    const cleanTitle = String(title || '').trim();
+    if (!clientId || !siteId || !cleanTitle) {
+      res.status(400).json({ error: 'Client, site, and project title are required.' });
+      return;
+    }
+
+    const siteRow = db
+      .prepare('SELECT id, client_id FROM sites WHERE id = ?')
+      .get(siteId) as { id: number; client_id: number } | undefined;
+    if (!siteRow || siteRow.client_id !== clientId) {
+      res.status(400).json({ error: 'Selected site does not belong to the selected client.' });
+      return;
+    }
+
+    const cleanCategory = PROJECT_CATEGORIES.includes(category) ? category : 'Infrastructure';
+    const cleanStatus = PROJECT_STATUSES.includes(status) ? status : 'Planning';
+    const budget = Number(budget_amount ?? 0);
+    const contractVal = Number(contract_value ?? 0);
+    if (!Number.isFinite(budget) || budget < 0 || !Number.isFinite(contractVal) || contractVal < 0) {
+      res.status(400).json({ error: 'Budget and contract value must be valid non-negative numbers.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const today = now.slice(0, 10);
+    const defaultEnd = new Date(Date.now() + 21 * 86_400_000).toISOString().slice(0, 10);
+
+    const created = runInTransaction(() => {
+      const cnt = (db.prepare('SELECT COUNT(*) as cnt FROM projects').get() as { cnt: number }).cnt;
+      const projectCode = `PRJ-2026-${String(cnt + 1).padStart(3, '0')}`;
+      const ins = db
+        .prepare(
+          `INSERT INTO projects (project_code, client_id, site_id, quote_id, invoice_id, project_manager_id, title, description, category, status, start_date, target_end_date, budget_amount, contract_value, notes, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          projectCode,
+          clientId,
+          siteId,
+          quote_id ? Number(quote_id) : null,
+          invoice_id ? Number(invoice_id) : null,
+          project_manager_id ? Number(project_manager_id) : null,
+          cleanTitle,
+          String(description || '').trim(),
+          cleanCategory,
+          cleanStatus,
+          String(start_date || today).trim(),
+          String(target_end_date || defaultEnd).trim(),
+          Number(budget.toFixed(2)),
+          Number(contractVal.toFixed(2)),
+          String(notes || '').trim(),
+          req.user!.name,
+          now,
+          now,
+        );
+
+      const row = db
+        .prepare(
+          `SELECT p.*, c.name as client_name, s.name as site_name,
+                  q.quote_number, i.invoice_number, u.name as project_manager_name
+           FROM projects p
+           JOIN clients c ON c.id = p.client_id
+           JOIN sites s ON s.id = p.site_id
+           LEFT JOIN quotes q ON q.id = p.quote_id
+           LEFT JOIN invoices i ON i.id = p.invoice_id
+           LEFT JOIN users u ON u.id = p.project_manager_id
+           WHERE p.id = ?`,
+        )
+        .get(Number(ins.lastInsertRowid)) as Record<string, unknown>;
+      return hydrateProject(row, true);
+    });
+
+    broadcastEvent('projects:updated', { projectId: created.id });
+    res.status(201).json({ item: created });
+  });
+
+  router.patch('/projects/:id', requireRoles('Admin', 'Dispatcher'), (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+
+    const body = req.body || {};
+    const nextCategory =
+      body.category && PROJECT_CATEGORIES.includes(body.category)
+        ? body.category
+        : existing.category;
+    const nextStatus =
+      body.status && PROJECT_STATUSES.includes(body.status) ? body.status : existing.status;
+    const nextBudget =
+      body.budget_amount !== undefined ? Number(body.budget_amount) : Number(existing.budget_amount);
+    const nextContract =
+      body.contract_value !== undefined
+        ? Number(body.contract_value)
+        : Number(existing.contract_value);
+    if (!Number.isFinite(nextBudget) || nextBudget < 0 || !Number.isFinite(nextContract) || nextContract < 0) {
+      res.status(400).json({ error: 'Budget and contract value must be valid non-negative numbers.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    db.prepare(
+      `UPDATE projects
+       SET title = ?, description = ?, category = ?, status = ?, start_date = ?, target_end_date = ?,
+           budget_amount = ?, contract_value = ?, quote_id = ?, invoice_id = ?, project_manager_id = ?,
+           notes = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      body.title !== undefined ? String(body.title).trim() || String(existing.title) : String(existing.title),
+      body.description !== undefined ? String(body.description).trim() : String(existing.description),
+      String(nextCategory),
+      String(nextStatus),
+      body.start_date !== undefined ? String(body.start_date).trim() : String(existing.start_date),
+      body.target_end_date !== undefined
+        ? String(body.target_end_date).trim()
+        : String(existing.target_end_date),
+      Number(nextBudget.toFixed(2)),
+      Number(nextContract.toFixed(2)),
+      body.quote_id !== undefined ? (body.quote_id ? Number(body.quote_id) : null) : (existing.quote_id as number | null),
+      body.invoice_id !== undefined ? (body.invoice_id ? Number(body.invoice_id) : null) : (existing.invoice_id as number | null),
+      body.project_manager_id !== undefined
+        ? body.project_manager_id
+          ? Number(body.project_manager_id)
+          : null
+        : (existing.project_manager_id as number | null),
+      body.notes !== undefined ? String(body.notes).trim() : String(existing.notes),
+      now,
+      id,
+    );
+
+    const row = db
+      .prepare(
+        `SELECT p.*, c.name as client_name, s.name as site_name,
+                q.quote_number, i.invoice_number, u.name as project_manager_name
+         FROM projects p
+         JOIN clients c ON c.id = p.client_id
+         JOIN sites s ON s.id = p.site_id
+         LEFT JOIN quotes q ON q.id = p.quote_id
+         LEFT JOIN invoices i ON i.id = p.invoice_id
+         LEFT JOIN users u ON u.id = p.project_manager_id
+         WHERE p.id = ?`,
+      )
+      .get(id) as Record<string, unknown>;
+
+    broadcastEvent('projects:updated', { projectId: id });
+    res.json({ item: hydrateProject(row, true) });
+  });
+
+  router.delete('/projects/:id', requireRoles('Admin'), (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT id FROM projects WHERE id = ?').get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+    broadcastEvent('projects:updated', { projectId: id });
+    res.json({ ok: true });
+  });
+
+  router.post(
+    '/projects/:id/costs',
+    requireRoles('Admin', 'Dispatcher', 'Technician'),
+    (req: AuthenticatedRequest, res) => {
+      const projectId = Number(req.params.id);
+      const project = db
+        .prepare('SELECT id, project_code FROM projects WHERE id = ?')
+        .get(projectId) as { id: number; project_code: string } | undefined;
+      if (!project) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+
+      const {
+        cost_category,
+        description,
+        vendor_or_payee,
+        stock_item_id,
+        issue_from_stock,
+        quantity,
+        unit_cost,
+        billable,
+        incurred_date,
+        receipt_reference,
+        approval_status,
+      } = req.body || {};
+
+      const cleanDesc = String(description || '').trim();
+      const cleanCategory = PROJECT_COST_CATEGORIES.includes(cost_category)
+        ? cost_category
+        : 'Hardware & Materials';
+      const qty = Number(quantity ?? 1);
+      if (!cleanDesc || !Number.isFinite(qty) || qty <= 0) {
+        res.status(400).json({ error: 'Description and a positive quantity are required.' });
+        return;
+      }
+
+      const canApprove = req.user!.role === 'Admin' || req.user!.role === 'Dispatcher';
+      const resolvedApproval: ProjectCostApprovalStatus =
+        canApprove && PROJECT_COST_APPROVALS.includes(approval_status)
+          ? approval_status
+          : canApprove
+            ? 'Approved'
+            : 'Pending';
+
+      const now = new Date().toISOString();
+      const cleanDate = String(incurred_date || now.slice(0, 10)).trim();
+
+      try {
+        const result = runInTransaction(() => {
+          let resolvedStockId: number | null = stock_item_id ? Number(stock_item_id) : null;
+          let resolvedUnitCost = Number(unit_cost ?? 0);
+          let stockUpdated = false;
+
+          if (resolvedStockId) {
+            const stockRow = db
+              .prepare('SELECT * FROM stock_items WHERE id = ?')
+              .get(resolvedStockId) as
+              | {
+                  id: number;
+                  name: string;
+                  unit_cost: number;
+                  qty_on_hand: number;
+                  qty_reserved: number;
+                }
+              | undefined;
+            if (!stockRow) {
+              throw new Error('Selected inventory SKU not found.');
+            }
+            if (!Number.isFinite(resolvedUnitCost) || resolvedUnitCost <= 0) {
+              resolvedUnitCost = Number(stockRow.unit_cost || 0);
+            }
+
+            if (issue_from_stock) {
+              const issueQty = Math.ceil(qty);
+              const available = stockRow.qty_on_hand - stockRow.qty_reserved;
+              if (available < issueQty) {
+                throw new Error(
+                  `Insufficient available stock for ${stockRow.name} (${available} available, ${issueQty} requested).`,
+                );
+              }
+              db.prepare('UPDATE stock_items SET qty_on_hand = qty_on_hand - ? WHERE id = ?').run(
+                issueQty,
+                resolvedStockId,
+              );
+              db.prepare(
+                `INSERT INTO stock_movements (stock_item_id, movement_type, quantity, reference_type, reference_id, serial_batch_notes, performed_by, notes, created_at)
+                 VALUES (?, 'Issued', ?, 'Manual', ?, '', ?, ?, ?)`,
+              ).run(
+                resolvedStockId,
+                -issueQty,
+                project.project_code,
+                req.user!.name,
+                `Issued to project ${project.project_code}: ${cleanDesc}`,
+                now,
+              );
+              stockUpdated = true;
+            }
+          }
+
+          if (!Number.isFinite(resolvedUnitCost) || resolvedUnitCost < 0) {
+            throw new Error('Unit cost must be a valid non-negative number.');
+          }
+
+          const totalCost = Number((qty * resolvedUnitCost).toFixed(2));
+          const ins = db
+            .prepare(
+              `INSERT INTO project_costs (project_id, cost_category, description, vendor_or_payee, stock_item_id, quantity, unit_cost, total_cost, billable, incurred_date, receipt_reference, approval_status, logged_by, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              projectId,
+              cleanCategory,
+              cleanDesc,
+              String(vendor_or_payee || '').trim(),
+              resolvedStockId,
+              qty,
+              Number(resolvedUnitCost.toFixed(2)),
+              totalCost,
+              billable === false || billable === 0 ? 0 : 1,
+              cleanDate,
+              String(receipt_reference || '').trim(),
+              resolvedApproval,
+              req.user!.name,
+              now,
+            );
+
+          db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, projectId);
+
+          const entry = db
+            .prepare(
+              `SELECT pc.*, s.sku as stock_sku, s.name as stock_item_name
+               FROM project_costs pc
+               LEFT JOIN stock_items s ON s.id = pc.stock_item_id
+               WHERE pc.id = ?`,
+            )
+            .get(Number(ins.lastInsertRowid)) as unknown as ProjectCostEntryRecord;
+
+          return { entry, stockUpdated };
+        });
+
+        broadcastEvent('projects:updated', { projectId });
+        if (result.stockUpdated) {
+          broadcastEvent('stock:updated', { projectCode: project.project_code });
+        }
+        res.status(201).json({ item: result.entry });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to log project cost.' });
+      }
+    },
+  );
+
+  router.patch(
+    '/projects/:id/costs/:costId',
+    requireRoles('Admin', 'Dispatcher'),
+    (req, res) => {
+      const projectId = Number(req.params.id);
+      const costId = Number(req.params.costId);
+      const existing = db
+        .prepare('SELECT * FROM project_costs WHERE id = ? AND project_id = ?')
+        .get(costId, projectId) as Record<string, unknown> | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Project cost entry not found.' });
+        return;
+      }
+
+      const body = req.body || {};
+      const nextCategory =
+        body.cost_category && PROJECT_COST_CATEGORIES.includes(body.cost_category)
+          ? body.cost_category
+          : existing.cost_category;
+      const nextApproval =
+        body.approval_status && PROJECT_COST_APPROVALS.includes(body.approval_status)
+          ? body.approval_status
+          : existing.approval_status;
+      const nextQty = body.quantity !== undefined ? Number(body.quantity) : Number(existing.quantity);
+      const nextUnitCost =
+        body.unit_cost !== undefined ? Number(body.unit_cost) : Number(existing.unit_cost);
+      if (!Number.isFinite(nextQty) || nextQty <= 0 || !Number.isFinite(nextUnitCost) || nextUnitCost < 0) {
+        res.status(400).json({ error: 'Quantity must be positive and unit cost non-negative.' });
+        return;
+      }
+
+      const totalCost = Number((nextQty * nextUnitCost).toFixed(2));
+      const now = new Date().toISOString();
+
+      db.prepare(
+        `UPDATE project_costs
+         SET cost_category = ?, description = ?, vendor_or_payee = ?, quantity = ?, unit_cost = ?,
+             total_cost = ?, billable = ?, incurred_date = ?, receipt_reference = ?, approval_status = ?
+         WHERE id = ? AND project_id = ?`,
+      ).run(
+        String(nextCategory),
+        body.description !== undefined
+          ? String(body.description).trim() || String(existing.description)
+          : String(existing.description),
+        body.vendor_or_payee !== undefined
+          ? String(body.vendor_or_payee).trim()
+          : String(existing.vendor_or_payee),
+        nextQty,
+        Number(nextUnitCost.toFixed(2)),
+        totalCost,
+        body.billable !== undefined ? (body.billable ? 1 : 0) : Number(existing.billable),
+        body.incurred_date !== undefined
+          ? String(body.incurred_date).trim()
+          : String(existing.incurred_date),
+        body.receipt_reference !== undefined
+          ? String(body.receipt_reference).trim()
+          : String(existing.receipt_reference),
+        String(nextApproval),
+        costId,
+        projectId,
+      );
+      db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, projectId);
+
+      const updated = db
+        .prepare(
+          `SELECT pc.*, s.sku as stock_sku, s.name as stock_item_name
+           FROM project_costs pc
+           LEFT JOIN stock_items s ON s.id = pc.stock_item_id
+           WHERE pc.id = ?`,
+        )
+        .get(costId) as unknown as ProjectCostEntryRecord;
+
+      broadcastEvent('projects:updated', { projectId });
+      res.json({ item: updated });
+    },
+  );
+
+  router.delete(
+    '/projects/:id/costs/:costId',
+    requireRoles('Admin', 'Dispatcher', 'Technician'),
+    (req: AuthenticatedRequest, res) => {
+      const projectId = Number(req.params.id);
+      const costId = Number(req.params.costId);
+      const existing = db
+        .prepare('SELECT * FROM project_costs WHERE id = ? AND project_id = ?')
+        .get(costId, projectId) as Record<string, unknown> | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Project cost entry not found.' });
+        return;
+      }
+
+      if (req.user!.role === 'Technician') {
+        if (existing.logged_by !== req.user!.name || existing.approval_status !== 'Pending') {
+          res
+            .status(403)
+            .json({ error: 'Technicians can only remove their own pending cost entries.' });
+          return;
+        }
+      }
+
+      db.prepare('DELETE FROM project_costs WHERE id = ? AND project_id = ?').run(costId, projectId);
+      db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(
+        new Date().toISOString(),
+        projectId,
+      );
+      broadcastEvent('projects:updated', { projectId });
+      res.json({ ok: true });
+    },
+  );
+
+  router.post(
+    '/projects/:id/generate-invoice',
+    requireRoles('Admin', 'Dispatcher'),
+    (req: AuthenticatedRequest, res) => {
+      const projectId = Number(req.params.id);
+      try {
+        const invoice = runInTransaction(() => {
+          const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as
+            | Record<string, unknown>
+            | undefined;
+          if (!project) throw new Error('Project not found.');
+          if (project.invoice_id) {
+            throw new Error('This project already has a linked invoice.');
+          }
+
+          const billableCosts = db
+            .prepare(
+              'SELECT * FROM project_costs WHERE project_id = ? AND billable = 1 ORDER BY id ASC',
+            )
+            .all(projectId) as unknown as ProjectCostEntryRecord[];
+
+          const settings = getAppSettings();
+          const taxRate = Number(settings.default_tax_rate ?? 16);
+          const now = new Date().toISOString();
+          const dueDate = new Date(Date.now() + 15 * 86_400_000).toISOString().slice(0, 10);
+          const cnt = (db.prepare('SELECT COUNT(*) as cnt FROM invoices').get() as { cnt: number })
+            .cnt;
+          const invoiceNumber = `INV-2026-${201 + cnt}`;
+
+          const items: Array<{
+            stock_item_id: number | null;
+            item_type: 'Stock' | 'Service';
+            description: string;
+            quantity: number;
+            unit_price: number;
+            line_total: number;
+          }> =
+            billableCosts.length > 0
+              ? billableCosts.map((c) => ({
+                  stock_item_id: c.stock_item_id,
+                  item_type: c.stock_item_id ? 'Stock' : 'Service',
+                  description: `${c.cost_category}: ${c.description}`,
+                  quantity: Number(c.quantity),
+                  unit_price: Number(c.unit_cost),
+                  line_total: Number(c.total_cost),
+                }))
+              : [
+                  {
+                    stock_item_id: null,
+                    item_type: 'Service',
+                    description: `${String(project.project_code)} — ${String(project.title)}`,
+                    quantity: 1,
+                    unit_price: Number(project.contract_value || project.budget_amount || 0),
+                    line_total: Number(project.contract_value || project.budget_amount || 0),
+                  },
+                ];
+
+          const subtotal = Number(items.reduce((sum, i) => sum + i.line_total, 0).toFixed(2));
+          const taxAmount = Number(((subtotal * taxRate) / 100).toFixed(2));
+          const totalAmount = Number((subtotal + taxAmount).toFixed(2));
+
+          const insInv = db
+            .prepare(
+              `INSERT INTO invoices (invoice_number, quote_id, ticket_id, client_id, site_id, title, status, discount_amount, tax_rate, subtotal, tax_amount, total_amount, amount_paid, balance_due, payment_terms, due_date, notes, created_by, created_at)
+               VALUES (?, ?, NULL, ?, ?, ?, 'Draft', 0, ?, ?, ?, ?, 0, ?, 'Net 15', ?, ?, ?, ?)`,
+            )
+            .run(
+              invoiceNumber,
+              (project.quote_id as number | null) ?? null,
+              Number(project.client_id),
+              Number(project.site_id),
+              `${String(project.project_code)} — ${String(project.title)}`,
+              taxRate,
+              subtotal,
+              taxAmount,
+              totalAmount,
+              totalAmount,
+              dueDate,
+              `Generated from Project Cost Tracker (${String(project.project_code)}).`,
+              req.user!.name,
+              now,
+            );
+          const invId = Number(insInv.lastInsertRowid);
+
+          const insItem = db.prepare(
+            `INSERT INTO invoice_items (invoice_id, stock_item_id, item_type, description, quantity, unit_price, line_total)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          );
+          for (const it of items) {
+            insItem.run(
+              invId,
+              it.stock_item_id,
+              it.item_type,
+              it.description,
+              it.quantity,
+              it.unit_price,
+              it.line_total,
+            );
+          }
+
+          db.prepare('UPDATE projects SET invoice_id = ?, updated_at = ? WHERE id = ?').run(
+            invId,
+            now,
+            projectId,
+          );
+
+          return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invId);
+        });
+
+        broadcastEvent('projects:updated', { projectId });
+        broadcastEvent('invoices:updated', { projectId });
+        res.status(201).json({ item: invoice });
+      } catch (err) {
+        res
+          .status(400)
+          .json({ error: err instanceof Error ? err.message : 'Unable to generate invoice.' });
+      }
     },
   );
 

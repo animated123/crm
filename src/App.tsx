@@ -1,25 +1,40 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
+  Calculator,
   ClipboardCheck,
   FileSpreadsheet,
   LayoutDashboard,
+  LogOut,
   Menu,
   Package,
+  Settings,
   ShieldCheck,
   UserCog,
   X,
 } from 'lucide-react';
-import { apiFetch, getAuthToken, getWebSocketUrl, switchDemoRole } from './lib/api.ts';
+import {
+  apiFetch,
+  fetchAuthConfig,
+  getAuthToken,
+  getWebSocketUrl,
+  setAuthToken,
+  setWorkspaceCurrency,
+} from './lib/api.ts';
+import { signOutFirebase } from './lib/firebase.ts';
 import { AuthModal } from './components/AuthModal.tsx';
+import { LoginPage } from './components/LoginPage.tsx';
 import { OverviewView } from './components/OverviewView.tsx';
 import { TicketsJobcardsView } from './components/TicketsJobcardsView.tsx';
 import { ClientsSitesView } from './components/ClientsSitesView.tsx';
 import { InventoryView } from './components/InventoryView.tsx';
 import { BillingPaymentsView } from './components/BillingPaymentsView.tsx';
 import { AmcNotificationsView } from './components/AmcNotificationsView.tsx';
+import { ProjectCostTrackerView } from './components/ProjectCostTrackerView.tsx';
+import { SettingsView } from './components/SettingsView.tsx';
 import type {
   AmcContractRecord,
+  AppSettingsRecord,
   AssetRecord,
   ClientRecord,
   DashboardSummary,
@@ -29,6 +44,7 @@ import type {
   JobcardRecord,
   NotificationLogRecord,
   PaymentRecord,
+  ProjectRecord,
   QuoteRecord,
   RestockDraftRecord,
   SiteRecord,
@@ -38,7 +54,15 @@ import type {
   UserAccount,
 } from '../shared/types.ts';
 
-type TabKey = 'overview' | 'tickets' | 'clients' | 'inventory' | 'billing' | 'amc';
+type TabKey =
+  | 'overview'
+  | 'tickets'
+  | 'clients'
+  | 'inventory'
+  | 'projects'
+  | 'billing'
+  | 'amc'
+  | 'settings';
 
 export default function App() {
   const [user, setUser] = useState<UserAccount | null>(null);
@@ -50,6 +74,10 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [portalTitle, setPortalTitle] = useState('Codexict CRM');
+  const [companyName, setCompanyName] = useState('Codexict CRM');
+  const [googleAuthEnabled, setGoogleAuthEnabled] = useState(true);
+  const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
 
   // Domain state
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
@@ -69,6 +97,7 @@ export default function App() {
   const [notifications, setNotifications] = useState<NotificationLogRecord[]>([]);
   const [inboundEmails, setInboundEmails] = useState<InboundEmailRecord[]>([]);
   const [inboundConfig, setInboundConfig] = useState<InboundEmailConfigStatus | null>(null);
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -110,10 +139,12 @@ export default function App() {
         apiFetch<{ items: StockMovementRecord[] }>('/stock/movements').then((r) =>
           setMovements(r.items),
         ),
+        apiFetch<{ items: ProjectRecord[] }>('/projects').then((r) => setProjects(r.items)),
       );
     } else {
       setStockItems([]);
       setMovements([]);
+      setProjects([]);
     }
 
     if (!isClient && !isTech) {
@@ -141,28 +172,31 @@ export default function App() {
     await Promise.all(requests);
   }, []);
 
-  const bootstrapSession = useCallback(async () => {
+  const bootstrapAppConfig = useCallback(async () => {
     setLoading(true);
     setApiError(null);
     try {
-      const res = await switchDemoRole('Admin');
-      setUser(res.user);
-      await loadWorkspaceData(res.user);
+      const cfg = await fetchAuthConfig();
+      if (cfg.support_portal_title) setPortalTitle(cfg.support_portal_title);
+      if (cfg.company_name) setCompanyName(cfg.company_name);
+      if (cfg.default_currency) setWorkspaceCurrency(cfg.default_currency);
+      setGoogleAuthEnabled(cfg.google_auth_enabled);
+      setNeedsAdminSetup(Boolean(cfg.needs_admin_setup));
     } catch (err) {
       setApiError(
         err instanceof Error
           ? err.message
-          : 'Unable to reach FieldGrid backend API.',
+          : 'Unable to reach Codexict CRM backend API.',
       );
     } finally {
       setLoading(false);
     }
-  }, [loadWorkspaceData]);
+  }, []);
 
-  // Bootstrap initial Admin demo session in memory
+  // Load public workspace branding, currency (KSh), and SSO config on startup
   useEffect(() => {
-    void bootstrapSession();
-  }, [bootstrapSession]);
+    void bootstrapAppConfig();
+  }, [bootstrapAppConfig]);
 
   // Authenticated WebSocket listener for real-time updates
   useEffect(() => {
@@ -205,6 +239,32 @@ export default function App() {
     [loadWorkspaceData],
   );
 
+  const handleSignOut = useCallback(() => {
+    setAuthToken(null);
+    void signOutFirebase().catch(() => {});
+    setUser(null);
+    setWsConnected(false);
+    setSelectedTicketId(null);
+    setActiveTab('overview');
+    setSummary(null);
+    setClients([]);
+    setSites([]);
+    setAssets([]);
+    setAmcs([]);
+    setStockItems([]);
+    setMovements([]);
+    setRestockDrafts([]);
+    setQuotes([]);
+    setInvoices([]);
+    setPayments([]);
+    setTickets([]);
+    setJobcards([]);
+    setTechnicians([]);
+    setNotifications([]);
+    setInboundEmails([]);
+    setProjects([]);
+  }, []);
+
   const navItems = useMemo(() => {
     if (!user) return [];
     const items: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
@@ -222,11 +282,18 @@ export default function App() {
     ];
 
     if (user.role !== 'Client') {
-      items.push({
-        key: 'inventory',
-        label: 'Stock & Inventory',
-        icon: <Package className="h-4 w-4" />,
-      });
+      items.push(
+        {
+          key: 'inventory',
+          label: 'Stock & Inventory',
+          icon: <Package className="h-4 w-4" />,
+        },
+        {
+          key: 'projects',
+          label: 'Project Costs',
+          icon: <Calculator className="h-4 w-4" />,
+        },
+      );
     }
     if (user.role !== 'Technician') {
       items.push({
@@ -240,10 +307,30 @@ export default function App() {
       label: user.role === 'Client' ? 'AMC & Email Logs' : 'AMC & Notifications',
       icon: <ShieldCheck className="h-4 w-4" />,
     });
+    if (user.role === 'Admin') {
+      items.push({
+        key: 'settings',
+        label: 'Settings',
+        icon: <Settings className="h-4 w-4" />,
+      });
+    }
     return items;
   }, [user]);
 
   const activeNavLabel = navItems.find((n) => n.key === activeTab)?.label || 'Overview';
+
+  function handleSettingsUpdated(next: AppSettingsRecord) {
+    if (next.support_portal_title) {
+      setPortalTitle(next.support_portal_title);
+    }
+    if (next.company_name) {
+      setCompanyName(next.company_name);
+    }
+    if (next.default_currency) {
+      setWorkspaceCurrency(next.default_currency);
+    }
+    setGoogleAuthEnabled(next.google_auth_enabled);
+  }
 
   async function handleGenerateRestockFromOverview() {
     await apiFetch('/stock/restock-drafts/generate', { method: 'POST' });
@@ -251,13 +338,63 @@ export default function App() {
     setActiveTab('inventory');
   }
 
+  if (loading && !user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-6">
+        <div className="w-full max-w-md space-y-4">
+          <div className="h-12 animate-pulse rounded-xl border border-slate-200 bg-white" />
+          <div className="h-72 animate-pulse rounded-xl border border-slate-200 bg-white" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!user && apiError) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-6">
+        <div className="w-full max-w-md rounded-xl border border-red-200 bg-white p-6">
+          <h2 className="font-display text-base font-semibold text-slate-900">
+            Backend API Unavailable
+          </h2>
+          <p className="mt-2 text-xs leading-relaxed text-slate-600">
+            {apiError || 'Unable to connect to the Codexict CRM backend API.'}
+          </p>
+          <div className="mt-4 flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void bootstrapAppConfig()}
+              className="rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800"
+            >
+              Retry Connection
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <LoginPage
+        portalTitle={portalTitle}
+        companyName={companyName}
+        googleEnabled={googleAuthEnabled}
+        needsAdminSetup={needsAdminSetup}
+        onAuthenticated={(u) => {
+          setNeedsAdminSetup(false);
+          void handleUserChange(u);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="flex min-h-screen bg-[#F8FAFC] text-[#0F172A]">
       {/* Desktop Sidebar */}
       <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white lg:flex">
         <div className="flex h-16 items-center border-b border-slate-200 px-6">
-          <span className="font-display text-lg font-bold tracking-tight text-slate-900">
-            FieldGrid
+          <span className="truncate font-display text-lg font-bold tracking-tight text-slate-900">
+            {portalTitle}
           </span>
         </div>
 
@@ -307,14 +444,25 @@ export default function App() {
                 <div className="text-[11px] text-slate-500">{user.role}</div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setAuthModalOpen(true)}
-              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-            >
-              <UserCog className="h-3.5 w-3.5" />
-              Switch Role / Sign In
-            </button>
+            <div className="mt-3 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <UserCog className="h-3.5 w-3.5" />
+                Switch Account
+              </button>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                title="Sign out"
+                aria-label="Sign out"
+                className="flex items-center justify-center rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
       </aside>
@@ -328,7 +476,9 @@ export default function App() {
           />
           <aside className="relative flex w-64 flex-col bg-white">
             <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5">
-              <span className="font-display text-lg font-bold text-slate-900">FieldGrid</span>
+              <span className="truncate font-display text-lg font-bold text-slate-900">
+                {portalTitle}
+              </span>
               <button type="button" onClick={() => setMobileNavOpen(false)}>
                 <X className="h-5 w-5 text-slate-500" />
               </button>
@@ -354,7 +504,7 @@ export default function App() {
               ))}
             </nav>
             {user && (
-              <div className="border-t border-slate-200 p-4">
+              <div className="space-y-2 border-t border-slate-200 p-4">
                 <button
                   type="button"
                   onClick={() => {
@@ -363,7 +513,17 @@ export default function App() {
                   }}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-800"
                 >
-                  Switch Role ({user.role})
+                  Switch Account ({user.role})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileNavOpen(false);
+                    handleSignOut();
+                  }}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Sign Out
                 </button>
               </div>
             )}
@@ -385,7 +545,7 @@ export default function App() {
               <Menu className="h-5 w-5" />
             </button>
             <div className="flex items-center gap-2 text-xs text-slate-500 truncate">
-              <span className="font-medium text-slate-700">FieldGrid</span>
+              <span className="font-medium text-slate-700">{portalTitle}</span>
               <span aria-hidden="true">/</span>
               <span className="font-semibold text-slate-900 truncate">{activeNavLabel}</span>
               {wsConnected && (
@@ -420,31 +580,6 @@ export default function App() {
             <div className="space-y-4">
               <div className="h-24 animate-pulse rounded-xl border border-slate-200 bg-white" />
               <div className="h-80 animate-pulse rounded-xl border border-slate-200 bg-white" />
-            </div>
-          ) : !user ? (
-            <div className="mx-auto max-w-xl rounded-xl border border-red-200 bg-white p-6">
-              <h2 className="font-display text-base font-semibold text-slate-900">
-                Backend API Unavailable
-              </h2>
-              <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                {apiError || 'Unable to connect to the FieldGrid backend API.'}
-              </p>
-              <div className="mt-4 flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => void bootstrapSession()}
-                  className="rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800"
-                >
-                  Retry Connection
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAuthModalOpen(true)}
-                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Open Sign-In Dialog
-                </button>
-              </div>
             </div>
           ) : (
             <>
@@ -505,6 +640,20 @@ export default function App() {
                 />
               )}
 
+              {activeTab === 'projects' && user.role !== 'Client' && (
+                <ProjectCostTrackerView
+                  user={user}
+                  projects={projects}
+                  clients={clients}
+                  sites={sites}
+                  quotes={quotes}
+                  invoices={invoices}
+                  stockItems={stockItems}
+                  staffUsers={technicians}
+                  onRefreshAll={() => loadWorkspaceData(user)}
+                />
+              )}
+
               {activeTab === 'billing' && user.role !== 'Technician' && (
                 <BillingPaymentsView
                   user={user}
@@ -531,6 +680,16 @@ export default function App() {
                     setSelectedTicketId(id);
                     setActiveTab('tickets');
                   }}
+                  onRefreshAll={() => loadWorkspaceData(user)}
+                />
+              )}
+
+              {activeTab === 'settings' && user.role === 'Admin' && (
+                <SettingsView
+                  currentUser={user}
+                  clients={clients}
+                  onSettingsUpdated={handleSettingsUpdated}
+                  onUserUpdated={(updatedUser) => void handleUserChange(updatedUser)}
                   onRefreshAll={() => loadWorkspaceData(user)}
                 />
               )}

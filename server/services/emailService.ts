@@ -3,10 +3,13 @@ import nodemailer from 'nodemailer';
 import { Resend } from 'resend';
 import { db } from '../db.ts';
 import { broadcastEvent } from '../realtime.ts';
+import { getAppSettings } from './settingsService.ts';
 import type { NotificationLogRecord } from '../../shared/types.ts';
 
 export function getSupportFromAddress(): string {
+  const settings = getAppSettings();
   return (
+    settings.resend_from_email?.trim() ||
     process.env.RESEND_FROM_EMAIL?.trim() ||
     process.env.SMTP_FROM?.trim() ||
     process.env.HELPDESK_EMAIL?.trim() ||
@@ -15,6 +18,10 @@ export function getSupportFromAddress(): string {
 }
 
 export function getReceivingDomain(): string {
+  const settings = getAppSettings();
+  if (settings.resend_receiving_domain?.trim()) {
+    return settings.resend_receiving_domain.trim().toLowerCase();
+  }
   const explicit = process.env.RESEND_RECEIVING_DOMAIN?.trim();
   if (explicit) return explicit.toLowerCase();
   const helpdesk = (process.env.HELPDESK_EMAIL || 'helpdesk@codexict.co.ke').trim().toLowerCase();
@@ -246,7 +253,7 @@ export async function checkSlaCutoffsAndNotify(): Promise<void> {
       );
       db.prepare(
         `INSERT INTO ticket_timeline (ticket_id, actor_name, actor_role, event_type, summary, created_at)
-         VALUES (?, 'FieldGrid SLA Monitor', 'System', 'SLA_CUTOFF_BREACH', ?, ?)`,
+         VALUES (?, 'Codexict CRM SLA Monitor', 'System', 'SLA_CUTOFF_BREACH', ?, ?)`,
       ).run(
         t.id,
         `SLA cutoff deadline (${t.sla_cutoff_at}) breached. Automated escalation alert triggered.`,
@@ -270,7 +277,7 @@ export async function checkSlaCutoffsAndNotify(): Promise<void> {
 
       db.prepare(
         `INSERT INTO ticket_messages (ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
-         VALUES (?, 'outbound', 0, ?, 'FieldGrid SLA Monitor', ?, ?, ?, ?, ?, '[]', ?)`,
+         VALUES (?, 'outbound', 0, ?, 'Codexict CRM SLA Monitor', ?, ?, ?, ?, ?, '[]', ?)`,
       ).run(
         t.id,
         replyToAddr,
@@ -295,7 +302,7 @@ export async function checkSlaCutoffsAndNotify(): Promise<void> {
       );
       db.prepare(
         `INSERT INTO ticket_timeline (ticket_id, actor_name, actor_role, event_type, summary, created_at)
-         VALUES (?, 'FieldGrid SLA Monitor', 'System', 'SLA_CUTOFF_WARNING', ?, ?)`,
+         VALUES (?, 'Codexict CRM SLA Monitor', 'System', 'SLA_CUTOFF_WARNING', ?, ?)`,
       ).run(
         t.id,
         `Approaching SLA cutoff (${Math.round(diffMinutes)} mins remaining). Warning email queued.`,
@@ -319,7 +326,7 @@ export async function checkSlaCutoffsAndNotify(): Promise<void> {
 
       db.prepare(
         `INSERT INTO ticket_messages (ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
-         VALUES (?, 'outbound', 0, ?, 'FieldGrid SLA Monitor', ?, ?, ?, ?, ?, '[]', ?)`,
+         VALUES (?, 'outbound', 0, ?, 'Codexict CRM SLA Monitor', ?, ?, ?, ?, ?, '[]', ?)`,
       ).run(
         t.id,
         replyToAddr,

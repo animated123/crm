@@ -6,6 +6,7 @@ import { simpleParser } from 'mailparser';
 import { Resend } from 'resend';
 import { db, runInTransaction } from '../db.ts';
 import { broadcastEvent } from '../realtime.ts';
+import { getAppSettings } from './settingsService.ts';
 import {
   buildTicketReplyTo,
   dispatchTicketNotification,
@@ -32,7 +33,10 @@ export const ATTACHMENTS_DIR = path.resolve(BASE_DATA_DIR, 'attachments');
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 
 export function getHelpdeskEmailAddress(): string {
-  return (process.env.HELPDESK_EMAIL || 'helpdesk@codexict.co.ke').trim().toLowerCase();
+  const settings = getAppSettings();
+  return (settings.helpdesk_email || process.env.HELPDESK_EMAIL || 'helpdesk@codexict.co.ke')
+    .trim()
+    .toLowerCase();
 }
 
 export function getHelpdeskDomain(): string {
@@ -691,11 +695,13 @@ export async function processInboundEmail(
   }
 
   // ── Thread Consolidation Step (c): Append Reply to Matched Ticket ─────────
+  const settings = getAppSettings();
   if (matchedTicket) {
     const wasClosed =
-      matchedTicket.status === 'Completed' ||
-      matchedTicket.status === 'Closed' ||
-      matchedTicket.status === 'Resolved';
+      settings.reopen_closed_on_reply &&
+      (matchedTicket.status === 'Completed' ||
+        matchedTicket.status === 'Closed' ||
+        matchedTicket.status === 'Resolved');
     const reopenedStatus = matchedTicket.assigned_tech_id ? 'Assigned' : 'New';
 
     const replyRecord = runInTransaction(() => {
@@ -968,41 +974,43 @@ export async function processInboundEmail(
     };
   });
 
-  // Automated confirmation email with [TKT-XXXX] in subject & Reply-To: support+TKT-XXXX@codexict.co.ke
-  const ackMessageId = `<${created.ticketCode.toLowerCase()}-ack-${Date.now()}@${helpdeskDomain}>`;
-  const replyToAddr = buildReplyToAddress(created.ticketCode);
-  const ackSubject = `Re: ${subject} [${created.ticketCode}]`;
-  const ackBody = `Hello ${created.contactName}, thank you for contacting ${helpdeskAddr}. Your ticket [${created.ticketCode}] has been logged automatically under ${created.clientName} (${priority} priority, SLA cutoff: ${cutoffIso}). Reply directly to this email (${replyToAddr}) to add updates to this thread.`;
+  // Automated confirmation email with [TKT-XXXX] in subject & Reply-To: support+TKT-XXXX@<domain>
+  if (settings.auto_reply_enabled) {
+    const ackMessageId = `<${created.ticketCode.toLowerCase()}-ack-${Date.now()}@${helpdeskDomain}>`;
+    const replyToAddr = buildReplyToAddress(created.ticketCode);
+    const ackSubject = `Re: ${subject} [${created.ticketCode}]`;
+    const ackBody = `Hello ${created.contactName}, thank you for contacting ${helpdeskAddr}. Your ticket [${created.ticketCode}] has been logged automatically under ${created.clientName} (${priority} priority, SLA cutoff: ${cutoffIso}). Reply directly to this email (${replyToAddr}) to add updates to this thread.`;
 
-  const sendResult = await dispatchTicketNotification({
-    ticketId: created.ticketId,
-    ticketCode: created.ticketCode,
-    clientId: created.clientId,
-    recipientEmail: fromEmail,
-    recipientName: created.contactName,
-    eventType: 'TICKET_CREATED',
-    subject: ackSubject,
-    bodyText: ackBody,
-    replyTo: replyToAddr,
-    messageId: ackMessageId,
-    inReplyTo: messageId,
-    references: [messageId],
-  });
+    const sendResult = await dispatchTicketNotification({
+      ticketId: created.ticketId,
+      ticketCode: created.ticketCode,
+      clientId: created.clientId,
+      recipientEmail: fromEmail,
+      recipientName: created.contactName,
+      eventType: 'TICKET_CREATED',
+      subject: ackSubject,
+      bodyText: ackBody,
+      replyTo: replyToAddr,
+      messageId: ackMessageId,
+      inReplyTo: messageId,
+      references: [messageId],
+    });
 
-  // Record outbound confirmation in unified ticket_messages thread
-  db.prepare(
-    `INSERT INTO ticket_messages (ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
-     VALUES (?, 'outbound', 0, ?, 'FieldGrid Support Desk', ?, ?, ?, ?, ?, '[]', ?)`,
-  ).run(
-    created.ticketId,
-    replyToAddr,
-    ackSubject,
-    ackBody,
-    ackBody,
-    sendResult.message_id_header || ackMessageId,
-    messageId,
-    new Date().toISOString(),
-  );
+    // Record outbound confirmation in unified ticket_messages thread
+    db.prepare(
+      `INSERT INTO ticket_messages (ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
+       VALUES (?, 'outbound', 0, ?, 'Codexict CRM Support Desk', ?, ?, ?, ?, ?, '[]', ?)`,
+    ).run(
+      created.ticketId,
+      replyToAddr,
+      ackSubject,
+      ackBody,
+      ackBody,
+      sendResult.message_id_header || ackMessageId,
+      messageId,
+      new Date().toISOString(),
+    );
+  }
 
   broadcastEvent(
     'ticket:updated',
@@ -1019,6 +1027,11 @@ export async function pollImapHelpdeskInbox(): Promise<{
   processedCount: number;
   error: string | null;
 }> {
+  const settings = getAppSettings();
+  if (settings.inbound_provider === 'resend') {
+    return { polled: false, processedCount: 0, error: null };
+  }
+
   const host = process.env.HELPDESK_IMAP_HOST?.trim();
   const port = Number(process.env.HELPDESK_IMAP_PORT || 993);
   const user = process.env.HELPDESK_IMAP_USER?.trim();

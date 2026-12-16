@@ -9,8 +9,39 @@ export interface UserAccount {
   specialty: string;
   avatar_url: string | null;
   client_id: number | null;
+  client_name?: string | null;
+  auth_provider?: 'local' | 'google' | 'hybrid';
+  firebase_uid?: string | null;
   active: number;
   created_at: string;
+}
+
+export interface AppSettingsRecord {
+  company_name: string;
+  support_portal_title: string;
+  default_currency: 'USD' | 'KES' | 'EUR' | 'GBP';
+  default_tax_rate: number;
+  default_sla_hours: number;
+  inbound_provider: 'resend' | 'imap_fallback';
+  helpdesk_email: string;
+  resend_from_email: string;
+  resend_receiving_domain: string;
+  auto_reply_enabled: boolean;
+  reopen_closed_on_reply: boolean;
+  google_auth_enabled: boolean;
+  google_auto_create_users: boolean;
+  google_auto_provision_role: 'Client' | 'Technician' | 'Dispatcher';
+  google_allowed_domains: string;
+  updated_at: string;
+}
+
+export interface SettingsRuntimeStatus {
+  firebase_configured: boolean;
+  firebase_project_id: string;
+  firebase_auth_domain: string;
+  resend_api_configured: boolean;
+  resend_webhook_configured: boolean;
+  resend_webhook_url: string;
 }
 
 export interface ClientRecord {
@@ -394,6 +425,28 @@ export interface DashboardSummary {
   outstanding_balance: number;
   monthly_collected: number;
   expiring_amcs: number;
+  total_tickets?: number;
+  total_clients?: number;
+  total_projects?: number;
+  total_project_budget?: number;
+  total_project_actual_cost?: number;
+  total_inventory_cost_value?: number;
+  ticket_stages?: Array<{ stage: string; count: number }>;
+  invoice_breakdown?: Array<{ status: string; amount: number; count: number }>;
+  project_comparison?: Array<{
+    project_code: string;
+    title: string;
+    budget_amount: number;
+    actual_cost: number;
+    contract_value: number;
+    status: string;
+  }>;
+  inventory_categories?: Array<{
+    category: string;
+    sku_count: number;
+    stock_value: number;
+    low_stock_count: number;
+  }>;
 }
 
 export interface RealtimeEventPayload {
@@ -430,5 +483,85 @@ export interface InboundEmailConfigStatus {
   resend_webhook_url: string;
   last_polled_at: string | null;
   last_poll_error: string | null;
+}
+
+export type ProjectCategory =
+  | 'Infrastructure'
+  | 'Security / CCTV'
+  | 'Networking'
+  | 'Fiber & Cabling'
+  | 'Power & UPS'
+  | 'Managed Rollout';
+
+export type ProjectStatus = 'Planning' | 'In Progress' | 'On Hold' | 'Completed' | 'Cancelled';
+
+export type ProjectCostCategory =
+  | 'Hardware & Materials'
+  | 'Field Labor'
+  | 'Subcontractor'
+  | 'Travel & Logistics'
+  | 'Software & Licensing'
+  | 'Misc / Contingency';
+
+export type ProjectCostApprovalStatus = 'Approved' | 'Pending' | 'Reimbursed';
+
+export interface ProjectCostEntryRecord {
+  id: number;
+  project_id: number;
+  cost_category: ProjectCostCategory;
+  description: string;
+  vendor_or_payee: string;
+  stock_item_id: number | null;
+  stock_sku?: string | null;
+  stock_item_name?: string | null;
+  quantity: number;
+  unit_cost: number;
+  total_cost: number;
+  billable: number;
+  incurred_date: string;
+  receipt_reference: string;
+  approval_status: ProjectCostApprovalStatus;
+  logged_by: string;
+  created_at: string;
+}
+
+export interface ProjectRecord {
+  id: number;
+  project_code: string;
+  client_id: number;
+  site_id: number;
+  quote_id: number | null;
+  invoice_id: number | null;
+  project_manager_id: number | null;
+  client_name?: string;
+  site_name?: string;
+  quote_number?: string | null;
+  invoice_number?: string | null;
+  project_manager_name?: string | null;
+  title: string;
+  description: string;
+  category: ProjectCategory;
+  status: ProjectStatus;
+  start_date: string;
+  target_end_date: string;
+  budget_amount: number;
+  contract_value: number;
+  notes: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  actual_cost?: number;
+  billable_cost?: number;
+  non_billable_cost?: number;
+  entry_count?: number;
+  budget_remaining?: number;
+  budget_utilization_pct?: number;
+  gross_margin_amount?: number;
+  gross_margin_pct?: number;
+  cost_breakdown?: Array<{
+    category: ProjectCostCategory;
+    amount: number;
+  }>;
+  costs?: ProjectCostEntryRecord[];
 }
 

@@ -1,0 +1,1276 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Check,
+  Copy,
+  KeyRound,
+  Mail,
+  Plus,
+  Send,
+  Shield,
+  Sliders,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  apiFetch,
+  formatDateOnly,
+  resetWorkspaceData,
+  signInWithFirebaseGoogle,
+} from '../lib/api.ts';
+import { getFirebaseClientSummary, signInWithGooglePopup } from '../lib/firebase.ts';
+import type {
+  AppSettingsRecord,
+  ClientRecord,
+  NotificationLogRecord,
+  SettingsRuntimeStatus,
+  UserAccount,
+  UserRole,
+} from '../../shared/types.ts';
+
+interface SettingsViewProps {
+  currentUser: UserAccount;
+  clients: ClientRecord[];
+  onSettingsUpdated: (settings: AppSettingsRecord) => void;
+  onUserUpdated: (user: UserAccount) => void;
+  onRefreshAll: () => Promise<void>;
+}
+
+type SettingsTab = 'general' | 'users' | 'firebase' | 'resend';
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  currentUser,
+  clients,
+  onSettingsUpdated,
+  onUserUpdated,
+  onRefreshAll,
+}) => {
+  const [subTab, setSubTab] = useState<SettingsTab>('general');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Settings & runtime status
+  const [settings, setSettings] = useState<AppSettingsRecord | null>(null);
+  const [status, setStatus] = useState<SettingsRuntimeStatus | null>(null);
+
+  // System Users state
+  const [users, setUsers] = useState<UserAccount[]>([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState<'All' | UserRole>('All');
+  const [createUserOpen, setCreateUserOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
+
+  // Create / Edit User form fields
+  const [uName, setUName] = useState('');
+  const [uEmail, setUEmail] = useState('');
+  const [uRole, setURole] = useState<UserRole>('Technician');
+  const [uPhone, setUPhone] = useState('');
+  const [uSpecialty, setUSpecialty] = useState('');
+  const [uClientId, setUClientId] = useState('');
+  const [uPassword, setUPassword] = useState('');
+  const [uAuthProvider, setUAuthProvider] = useState<'local' | 'google'>('local');
+
+  // Resend test states
+  const [testEmailRecipient, setTestEmailRecipient] = useState(currentUser.email);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [simFrom, setSimFrom] = useState('client.ops@example.com');
+  const [simSubject, setSimSubject] = useState('Core Switch Uplink Alarm');
+  const [simBody, setSimBody] = useState(
+    'Hello helpdesk, our primary switch uplink dropped on Floor 2. Please dispatch an engineer.',
+  );
+  const [resetConfirmText, setResetConfirmText] = useState('');
+  const [resetKeepStaff, setResetKeepStaff] = useState(false);
+
+  const loadSettingsAndUsers = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [settingsResp, usersResp] = await Promise.all([
+        apiFetch<{ settings: AppSettingsRecord; status: SettingsRuntimeStatus }>('/settings'),
+        apiFetch<{ items: UserAccount[] }>('/users'),
+      ]);
+      setSettings(settingsResp.settings);
+      setStatus(settingsResp.status);
+      setUsers(usersResp.items);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to load application settings',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSettingsAndUsers();
+  }, [loadSettingsAndUsers]);
+
+  async function handleSaveSettings(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (!settings) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const resp = await apiFetch<{ settings: AppSettingsRecord; status: SettingsRuntimeStatus }>(
+        '/settings',
+        {
+          method: 'PATCH',
+          body: JSON.stringify(settings),
+        },
+      );
+      setSettings(resp.settings);
+      setStatus(resp.status);
+      onSettingsUpdated(resp.settings);
+      await onRefreshAll();
+      setFeedback({ type: 'ok', text: 'Application settings saved.' });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to save settings',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function openCreateUserModal() {
+    setEditingUser(null);
+    setUName('');
+    setUEmail('');
+    setURole('Technician');
+    setUPhone('');
+    setUSpecialty('');
+    setUClientId(clients[0] ? String(clients[0].id) : '');
+    setUPassword('');
+    setUAuthProvider('local');
+    setCreateUserOpen(true);
+  }
+
+  function openEditUserModal(u: UserAccount) {
+    setEditingUser(u);
+    setUName(u.name);
+    setUEmail(u.email);
+    setURole(u.role);
+    setUPhone(u.phone || '');
+    setUSpecialty(u.specialty || '');
+    setUClientId(u.client_id ? String(u.client_id) : '');
+    setUPassword('');
+    setUAuthProvider(u.auth_provider === 'google' ? 'google' : 'local');
+    setCreateUserOpen(true);
+  }
+
+  async function handleSaveUser(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setFeedback(null);
+    try {
+      if (editingUser) {
+        await apiFetch<{ item: UserAccount }>(`/users/${editingUser.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: uName.trim(),
+            role: uRole,
+            phone: uPhone.trim(),
+            specialty: uSpecialty.trim(),
+            client_id: uRole === 'Client' && uClientId ? Number(uClientId) : null,
+            password: uPassword.trim() ? uPassword.trim() : undefined,
+          }),
+        });
+        setFeedback({ type: 'ok', text: `Updated system user ${uName.trim()}.` });
+      } else {
+        await apiFetch<{ item: UserAccount }>('/users', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: uName.trim(),
+            email: uEmail.trim(),
+            role: uRole,
+            phone: uPhone.trim(),
+            specialty: uSpecialty.trim(),
+            client_id: uRole === 'Client' && uClientId ? Number(uClientId) : null,
+            password: uPassword.trim() ? uPassword.trim() : undefined,
+            auth_provider: uAuthProvider,
+          }),
+        });
+        setFeedback({ type: 'ok', text: `Created system user ${uEmail.trim()}.` });
+      }
+      setCreateUserOpen(false);
+      await loadSettingsAndUsers();
+      await onRefreshAll();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to save system user',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleToggleUserActive(u: UserAccount) {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/users/${u.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active: u.active === 1 ? 0 : 1 }),
+      });
+      await loadSettingsAndUsers();
+      await onRefreshAll();
+      setFeedback({
+        type: 'ok',
+        text: `${u.name} is now ${u.active === 1 ? 'deactivated' : 'active'}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to update user status',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleTestGoogleSignIn() {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const fbUser = await signInWithGooglePopup();
+      const res = await signInWithFirebaseGoogle(fbUser.idToken);
+      onUserUpdated(res.user);
+      setFeedback({
+        type: 'ok',
+        text: `Google Sign-In verified for ${res.user.email} (${res.user.role}).`,
+      });
+      await loadSettingsAndUsers();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Google Sign-In test failed',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSendTestResend() {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ item: NotificationLogRecord }>('/settings/test-resend', {
+        method: 'POST',
+        body: JSON.stringify({ recipient_email: testEmailRecipient.trim() }),
+      });
+      await onRefreshAll();
+      setFeedback({
+        type: res.item.delivery_status === 'Failed' ? 'err' : 'ok',
+        text:
+          res.item.delivery_status === 'Failed'
+            ? `Resend test failed: ${res.item.error_message || 'Check RESEND_API_KEY and verified sender domain'}`
+            : `Test email (${res.item.delivery_status}) dispatched via ${res.item.provider} to ${res.item.recipient_email}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Resend test email failed',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSimulateResendInbound(e: React.FormEvent) {
+    e.preventDefault();
+    if (!settings) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const resp = await apiFetch<{ item: { ticket_number?: string; action_taken: string } }>(
+        '/inbound-email/test',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            from: simFrom.trim(),
+            to: settings.helpdesk_email,
+            subject: simSubject.trim(),
+            bodyText: simBody.trim(),
+          }),
+        },
+      );
+      await onRefreshAll();
+      setFeedback({
+        type: 'ok',
+        text: `Inbound email processed (${resp.item.action_taken}${resp.item.ticket_number ? ` · ${resp.item.ticket_number}` : ''}).`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Inbound simulation failed',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const fbClient = getFirebaseClientSummary();
+  const webhookEndpoint = `${typeof window !== 'undefined' ? window.location.origin : ''}${status?.resend_webhook_url || '/api/webhooks/resend-inbound'}`;
+
+  const filteredUsers = users.filter((u) => {
+    const q = userSearch.trim().toLowerCase();
+    if (q && !`${u.name} ${u.email} ${u.specialty} ${u.client_name || ''}`.toLowerCase().includes(q)) {
+      return false;
+    }
+    if (roleFilter !== 'All' && u.role !== roleFilter) return false;
+    return true;
+  });
+
+  if (loading || !settings) {
+    return (
+      <div className="space-y-4">
+        <div className="h-16 animate-pulse rounded-xl border border-slate-200 bg-white" />
+        <div className="h-72 animate-pulse rounded-xl border border-slate-200 bg-white" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Sub-Navigation Toolbar */}
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-100 p-1">
+          {(
+            [
+              { key: 'general', label: 'App Settings', icon: Sliders },
+              { key: 'users', label: `System Users (${users.length})`, icon: Users },
+              { key: 'firebase', label: 'Firebase & Google Login', icon: Shield },
+              { key: 'resend', label: 'Resend Inbound Email', icon: Mail },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => {
+                  setFeedback(null);
+                  setSubTab(t.key);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  subTab === t.key
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {subTab === 'users' && (
+          <button
+            type="button"
+            onClick={openCreateUserModal}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Create System User
+          </button>
+        )}
+      </div>
+
+      {feedback && (
+        <div
+          className={`rounded-lg border px-4 py-2.5 text-xs font-medium ${
+            feedback.type === 'ok'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : 'border-red-200 bg-red-50 text-red-900'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* TAB 1: GENERAL APP SETTINGS */}
+      {subTab === 'general' && (
+        <div className="space-y-6">
+          <form
+            onSubmit={handleSaveSettings}
+            className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-200"
+          >
+            <div className="p-5">
+              <h3 className="font-display text-sm font-semibold text-slate-900">
+                Organization &amp; Workspace Defaults
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Configure branding, billing tax defaults, currency display, and default ticket SLA cutoffs.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Company / Organization Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={settings.company_name}
+                  onChange={(e) => setSettings({ ...settings, company_name: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Workspace Header Title
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={settings.support_portal_title}
+                  onChange={(e) =>
+                    setSettings({ ...settings, support_portal_title: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Default Billing Currency
+                </label>
+                <select
+                  value={settings.default_currency}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      default_currency: e.target.value as AppSettingsRecord['default_currency'],
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                >
+                  <option value="KES">KSh (Kenyan Shilling)</option>
+                  <option value="USD">USD ($)</option>
+                  <option value="EUR">EUR (€)</option>
+                  <option value="GBP">GBP (£)</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Default Tax / VAT (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step="0.5"
+                    value={settings.default_tax_rate}
+                    onChange={(e) =>
+                      setSettings({ ...settings, default_tax_rate: Number(e.target.value) })
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Default SLA Cutoff (hrs)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={168}
+                    value={settings.default_sla_hours}
+                    onChange={(e) =>
+                      setSettings({ ...settings, default_sla_hours: Number(e.target.value) })
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between bg-slate-50/70 px-5 py-3.5">
+              <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                Last updated: {formatDateOnly(settings.updated_at)}
+              </span>
+              <button
+                type="submit"
+                disabled={saving}
+                className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                {saving ? 'Saving...' : 'Save App Settings'}
+              </button>
+            </div>
+          </form>
+
+          {/* Safeguarded Workspace Reset */}
+          <div className="rounded-xl border border-red-200 bg-white divide-y divide-red-100">
+            <div className="p-5">
+              <h3 className="font-display text-sm font-semibold text-red-800">
+                Reset Operational Workspace Data
+              </h3>
+              <p className="mt-1 text-xs text-slate-600">
+                Permanently clears clients, sites, assets, tickets, jobcards, projects, quotes, invoices,
+                payments, stock items, and email logs while preserving Administrator accounts.
+              </p>
+            </div>
+            <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-end sm:justify-between">
+              <div className="space-y-3">
+                <label className="flex items-center gap-2 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={resetKeepStaff}
+                    onChange={(e) => setResetKeepStaff(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-700"
+                  />
+                  <span>Keep non-admin staff &amp; client user accounts</span>
+                </label>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Type <span className="font-mono font-semibold text-red-700">RESET</span> to confirm
+                  </label>
+                  <input
+                    type="text"
+                    value={resetConfirmText}
+                    onChange={(e) => setResetConfirmText(e.target.value)}
+                    placeholder="RESET"
+                    className="w-48 rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-red-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={saving || resetConfirmText.trim().toUpperCase() !== 'RESET'}
+                onClick={async () => {
+                  setSaving(true);
+                  setFeedback(null);
+                  try {
+                    const result = await resetWorkspaceData({
+                      confirm: resetConfirmText.trim(),
+                      keep_staff: resetKeepStaff,
+                    });
+                    setResetConfirmText('');
+                    setFeedback({
+                      type: 'ok',
+                      text: `Operational data cleared. ${result.remaining_admins} active Admin account(s) preserved.`,
+                    });
+                    await loadSettingsAndUsers();
+                    await onRefreshAll();
+                  } catch (err) {
+                    setFeedback({
+                      type: 'err',
+                      text: err instanceof Error ? err.message : 'Unable to reset workspace data.',
+                    });
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+                className="rounded-lg border border-red-300 bg-red-600 px-4 py-2 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-40 whitespace-nowrap"
+              >
+                Reset Operational Data
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: SYSTEM USERS */}
+      {subTab === 'users' && (
+        <div className="space-y-4">
+          <div className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center">
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1">
+              {(['All', 'Admin', 'Dispatcher', 'Technician', 'Client'] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setRoleFilter(r)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    roleFilter === r
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {r}
+                </button>
+              ))}
+            </div>
+
+            <input
+              type="search"
+              value={userSearch}
+              onChange={(e) => setUserSearch(e.target.value)}
+              placeholder="Search name, email, client..."
+              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none sm:w-64"
+            />
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 font-medium text-slate-500">
+                  <th className="px-5 py-3">User &amp; Email</th>
+                  <th className="px-4 py-3">Role</th>
+                  <th className="px-4 py-3">Sign-In Method</th>
+                  <th className="px-4 py-3">Linked Client / Specialty</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-5 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredUsers.map((u) => {
+                  const isSelf = u.id === currentUser.id;
+                  return (
+                    <tr key={u.id} className="hover:bg-slate-50">
+                      <td className="px-5 py-3 align-top">
+                        <div className="font-semibold text-slate-900">
+                          {u.name}
+                          {isSelf ? ' (You)' : ''}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500">{u.email}</div>
+                      </td>
+                      <td className="px-4 py-3 align-top font-medium text-slate-800">{u.role}</td>
+                      <td className="px-4 py-3 align-top font-mono text-[11px] text-slate-600">
+                        {u.auth_provider === 'hybrid'
+                          ? 'Password + Google'
+                          : u.auth_provider === 'google'
+                            ? 'Google (Firebase)'
+                            : 'Password'}
+                      </td>
+                      <td className="px-4 py-3 align-top text-slate-600">
+                        {u.role === 'Client'
+                          ? u.client_name || 'Client Portal'
+                          : u.specialty || '—'}
+                      </td>
+                      <td className="px-4 py-3 align-top">
+                        <span
+                          className={`font-medium ${
+                            u.active === 1 ? 'text-emerald-700' : 'text-red-600'
+                          }`}
+                        >
+                          {u.active === 1 ? 'Active' : 'Deactivated'}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3 text-right align-top">
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditUserModal(u)}
+                            className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                          >
+                            Edit
+                          </button>
+                          {!isSelf && (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => void handleToggleUserActive(u)}
+                              className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                            >
+                              {u.active === 1 ? 'Deactivate' : 'Activate'}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: FIREBASE & GOOGLE LOGIN */}
+      {subTab === 'firebase' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:grid-cols-3">
+            <div>
+              <div className="text-xs font-medium text-slate-500">Firebase Integration</div>
+              <div
+                className={`mt-1 text-sm font-semibold ${
+                  status?.firebase_configured ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                {status?.firebase_configured ? 'Connected (Web + Admin Verify)' : 'Not Provisioned'}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">
+                Server verifies Firebase Google ID tokens before issuing Codexict CRM sessions.
+              </div>
+            </div>
+            <div>
+              <div className="text-xs font-medium text-slate-500">Firebase Project ID</div>
+              <div className="mt-1 font-mono text-xs font-semibold text-slate-900">
+                {status?.firebase_project_id || fbClient.projectId}
+              </div>
+              <div className="mt-1 font-mono text-[11px] text-slate-500">
+                Auth Domain: {status?.firebase_auth_domain || fbClient.authDomain}
+              </div>
+            </div>
+            <div className="flex flex-col justify-between gap-2">
+              <div className="text-xs text-slate-600">
+                Verify your Firebase Google popup flow and link your Google account immediately.
+              </div>
+              <button
+                type="button"
+                disabled={saving || !settings.google_auth_enabled}
+                onClick={() => void handleTestGoogleSignIn()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-blue-700" />
+                Test Google Sign-In Popup
+              </button>
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleSaveSettings}
+            className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-200"
+          >
+            <div className="p-5">
+              <h3 className="font-display text-sm font-semibold text-slate-900">
+                Google Sign-In &amp; Provisioning Rules
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Control whether users can sign in with Google via Firebase and how new Google accounts are provisioned.
+              </p>
+            </div>
+
+            <div className="space-y-4 p-5">
+              <label className="flex items-start gap-3 text-xs">
+                <input
+                  type="checkbox"
+                  checked={settings.google_auth_enabled}
+                  onChange={(e) =>
+                    setSettings({ ...settings, google_auth_enabled: e.target.checked })
+                  }
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-700"
+                />
+                <span>
+                  <span className="block font-semibold text-slate-900">
+                    Enable Login with Google (Firebase Auth)
+                  </span>
+                  <span className="text-slate-500">
+                    Displays the Continue with Google button in the Sign-In modal and verifies Google ID tokens on the server.
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-3 text-xs">
+                <input
+                  type="checkbox"
+                  checked={settings.google_auto_create_users}
+                  onChange={(e) =>
+                    setSettings({ ...settings, google_auto_create_users: e.target.checked })
+                  }
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-700"
+                />
+                <span>
+                  <span className="block font-semibold text-slate-900">
+                    Auto-Create System Users on First Google Sign-In
+                  </span>
+                  <span className="text-slate-500">
+                    When unchecked, only users pre-created in System Users can sign in with Google.
+                  </span>
+                </span>
+              </label>
+
+              <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Default Role for New Google Users
+                  </label>
+                  <select
+                    value={settings.google_auto_provision_role}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        google_auto_provision_role: e.target.value as AppSettingsRecord['google_auto_provision_role'],
+                      })
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                  >
+                    <option value="Client">Client (auto-links Client Portal)</option>
+                    <option value="Technician">Technician</option>
+                    <option value="Dispatcher">Dispatcher</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Allowed Google Domains (optional, comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.google_allowed_domains}
+                    onChange={(e) =>
+                      setSettings({ ...settings, google_allowed_domains: e.target.value })
+                    }
+                    placeholder="e.g. codexict.co.ke, fieldgrid.io (blank = any)"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end bg-slate-50/70 px-5 py-3.5">
+              <button
+                type="submit"
+                disabled={saving}
+                className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                {saving ? 'Saving...' : 'Save Firebase Auth Settings'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* TAB 4: RESEND INBOUND & OUTBOUND EMAIL */}
+      {subTab === 'resend' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:grid-cols-3">
+            <div>
+              <div className="text-xs font-medium text-slate-500">Resend API Key Secret</div>
+              <div
+                className={`mt-1 text-sm font-semibold ${
+                  status?.resend_api_configured ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                {status?.resend_api_configured
+                  ? 'Configured (Server Secret Active)'
+                  : 'Missing RESEND_API_KEY'}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">
+                API keys stay strictly in server Secrets and are never exposed to the browser.
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs font-medium text-slate-500">Resend Webhook Signing</div>
+              <div
+                className={`mt-1 text-sm font-semibold ${
+                  status?.resend_webhook_configured ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                {status?.resend_webhook_configured
+                  ? 'Svix Verification Active'
+                  : 'Missing RESEND_WEBHOOK_SECRET'}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">
+                Verifies <code className="font-mono">email.received</code> payloads against raw request body.
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs font-medium text-slate-500">Resend Webhook Endpoint</div>
+              <div className="mt-1 flex items-center gap-1.5">
+                <code className="truncate rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-blue-700">
+                  {webhookEndpoint}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(webhookEndpoint);
+                    setCopiedWebhook(true);
+                    setTimeout(() => setCopiedWebhook(false), 2000);
+                  }}
+                  className="rounded border border-slate-300 p-1.5 text-slate-600 hover:bg-slate-50"
+                  title="Copy webhook URL"
+                >
+                  {copiedWebhook ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-700" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+              <div className="mt-1 font-mono text-[11px] text-slate-500">
+                Reply-To: support+TKT-XXXX@{settings.resend_receiving_domain}
+              </div>
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleSaveSettings}
+            className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-200"
+          >
+            <div className="p-5">
+              <h3 className="font-display text-sm font-semibold text-slate-900">
+                Resend Inbound &amp; Outbound Mail Settings
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Use Resend Receiving for automatic email-to-ticket creation and threaded client replies.
+              </p>
+            </div>
+
+            <div className="space-y-4 p-5">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Inbound Email Engine
+                  </label>
+                  <select
+                    value={settings.inbound_provider}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        inbound_provider: e.target.value as AppSettingsRecord['inbound_provider'],
+                      })
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                  >
+                    <option value="resend">Resend Receiving (email.received Webhook)</option>
+                    <option value="imap_fallback">IMAP Mailbox Fallback + Resend</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Primary Helpdesk Intake Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={settings.helpdesk_email}
+                    onChange={(e) =>
+                      setSettings({ ...settings, helpdesk_email: e.target.value })
+                    }
+                    placeholder="helpdesk@codexict.co.ke"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Outbound Resend From Address
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={settings.resend_from_email}
+                    onChange={(e) =>
+                      setSettings({ ...settings, resend_from_email: e.target.value })
+                    }
+                    placeholder="helpdesk@codexict.co.ke"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Resend Receiving Domain (for Reply-To + Addressing)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={settings.resend_receiving_domain}
+                    onChange={(e) =>
+                      setSettings({ ...settings, resend_receiving_domain: e.target.value })
+                    }
+                    placeholder="codexict.co.ke"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                <label className="flex items-start gap-2.5 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={settings.auto_reply_enabled}
+                    onChange={(e) =>
+                      setSettings({ ...settings, auto_reply_enabled: e.target.checked })
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-700"
+                  />
+                  <span>
+                    <span className="block font-semibold text-slate-900">
+                      Auto-Send Confirmation Email on New Inbound Tickets
+                    </span>
+                    <span className="text-slate-500">
+                      Sends [TKT-XXXX] acknowledgement with SLA cutoff and Reply-To header.
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={settings.reopen_closed_on_reply}
+                    onChange={(e) =>
+                      setSettings({ ...settings, reopen_closed_on_reply: e.target.checked })
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-700"
+                  />
+                  <span>
+                    <span className="block font-semibold text-slate-900">
+                      Reopen Completed/Closed Tickets on Client Reply
+                    </span>
+                    <span className="text-slate-500">
+                      Automatically reopens resolved tickets and notifies the assigned technician.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 px-5 py-3.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="email"
+                  value={testEmailRecipient}
+                  onChange={(e) => setTestEmailRecipient(e.target.value)}
+                  placeholder="test@example.com"
+                  className="w-52 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSendTestResend()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Send Resend Test Email
+                </button>
+              </div>
+
+              <button
+                type="submit"
+                disabled={saving}
+                className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                {saving ? 'Saving...' : 'Save Resend Email Settings'}
+              </button>
+            </div>
+          </form>
+
+          {/* Quick Inbound Email-to-Ticket Test */}
+          <form
+            onSubmit={handleSimulateResendInbound}
+            className="rounded-xl border border-slate-200 bg-white p-5 space-y-3"
+          >
+            <div>
+              <h4 className="font-display text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Verify Inbound Email-to-Ticket Routing
+              </h4>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Runs the Resend inbound consolidation pipeline using your configured helpdesk email ({settings.helpdesk_email}).
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <input
+                type="email"
+                required
+                value={simFrom}
+                onChange={(e) => setSimFrom(e.target.value)}
+                placeholder="Sender email"
+                className="rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+              <input
+                type="text"
+                required
+                value={simSubject}
+                onChange={(e) => setSimSubject(e.target.value)}
+                placeholder="Email subject (include [TKT-XXXX] to test reply threading)"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <textarea
+              rows={2}
+              value={simBody}
+              onChange={(e) => setSimBody(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+            />
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={saving}
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+              >
+                Run Inbound Pipeline Test
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* CREATE / EDIT SYSTEM USER MODAL */}
+      {createUserOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                {editingUser ? `Edit System User · ${editingUser.email}` : 'Create System User'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCreateUserOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveUser} className="space-y-4 p-6 text-xs">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Full Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={uName}
+                    onChange={(e) => setUName(e.target.value)}
+                    placeholder="e.g. Grace Wanjiku"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Email Address</label>
+                  <input
+                    type="email"
+                    required
+                    disabled={Boolean(editingUser)}
+                    value={uEmail}
+                    onChange={(e) => setUEmail(e.target.value)}
+                    placeholder="user@codexict.co.ke"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-slate-900 disabled:bg-slate-100 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">System Role</label>
+                  <select
+                    value={uRole}
+                    onChange={(e) => setURole(e.target.value as UserRole)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+                  >
+                    <option value="Admin">Admin</option>
+                    <option value="Dispatcher">Dispatcher</option>
+                    <option value="Technician">Technician</option>
+                    <option value="Client">Client</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Phone</label>
+                  <input
+                    type="text"
+                    value={uPhone}
+                    onChange={(e) => setUPhone(e.target.value)}
+                    placeholder="+254 700 000000"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {uRole === 'Client' ? (
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">
+                    Linked Client Organization
+                  </label>
+                  <select
+                    value={uClientId}
+                    onChange={(e) => setUClientId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+                  >
+                    <option value="">Auto-create / match Client record by email</option>
+                    {clients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.email})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">
+                    Department / Field Specialty
+                  </label>
+                  <input
+                    type="text"
+                    value={uSpecialty}
+                    onChange={(e) => setUSpecialty(e.target.value)}
+                    placeholder="e.g. Fiber Optics & MikroTik Routing"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {!editingUser && (
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Sign-In Mode</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setUAuthProvider('local')}
+                      className={`rounded-lg border px-3 py-2 text-left font-medium ${
+                        uAuthProvider === 'local'
+                          ? 'border-blue-600 bg-blue-50/50 text-blue-900'
+                          : 'border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      Password + Google
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUAuthProvider('google');
+                        setUPassword('');
+                      }}
+                      className={`rounded-lg border px-3 py-2 text-left font-medium ${
+                        uAuthProvider === 'google'
+                          ? 'border-blue-600 bg-blue-50/50 text-blue-900'
+                          : 'border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      Google Sign-In Only
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(uAuthProvider === 'local' || editingUser) && (
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">
+                    {editingUser ? 'New Password (leave blank to keep current)' : 'Initial Password'}
+                  </label>
+                  <input
+                    type="password"
+                    minLength={8}
+                    required={!editingUser && uAuthProvider === 'local'}
+                    value={uPassword}
+                    onChange={(e) => setUPassword(e.target.value)}
+                    placeholder="Minimum 8 characters"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCreateUserOpen(false)}
+                  className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800 disabled:opacity-50"
+                >
+                  {saving ? 'Saving...' : editingUser ? 'Update User' : 'Create User'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

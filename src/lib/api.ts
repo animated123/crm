@@ -1,4 +1,4 @@
-import type { UserAccount, UserRole } from '../../shared/types.ts';
+import type { UserAccount } from '../../shared/types.ts';
 
 let memoryToken: string | null = null;
 
@@ -84,6 +84,30 @@ export async function downloadAuthenticatedFile(url: string, filename: string): 
   URL.revokeObjectURL(objectUrl);
 }
 
+export async function fetchAuthConfig(): Promise<{
+  google_auth_enabled: boolean;
+  firebase_configured: boolean;
+  needs_admin_setup: boolean;
+  company_name: string;
+  support_portal_title: string;
+  default_currency: 'USD' | 'KES' | 'EUR' | 'GBP';
+  default_tax_rate: number;
+  default_sla_hours: number;
+}> {
+  return apiFetch('/auth/config');
+}
+
+export async function signInWithFirebaseGoogle(
+  idToken: string,
+): Promise<{ token: string; user: UserAccount }> {
+  const result = await apiFetch<{ token: string; user: UserAccount }>('/auth/firebase-google', {
+    method: 'POST',
+    body: JSON.stringify({ idToken }),
+  });
+  setAuthToken(result.token);
+  return result;
+}
+
 export async function loginWithCredentials(
   email: string,
   password: string,
@@ -96,24 +120,65 @@ export async function loginWithCredentials(
   return result;
 }
 
-export async function switchDemoRole(
-  role: UserRole,
-): Promise<{ token: string; user: UserAccount }> {
-  const result = await apiFetch<{ token: string; user: UserAccount }>('/auth/demo-session', {
+export async function registerClientAccount(payload: {
+  name: string;
+  email: string;
+  password: string;
+  company_name?: string;
+  phone?: string;
+}): Promise<{ token: string; user: UserAccount }> {
+  const result = await apiFetch<{ token: string; user: UserAccount }>('/auth/register', {
     method: 'POST',
-    body: JSON.stringify({ role }),
+    body: JSON.stringify(payload),
   });
   setAuthToken(result.token);
   return result;
 }
 
+export async function setupInitialAdmin(payload: {
+  name: string;
+  email: string;
+  password: string;
+}): Promise<{ token: string; user: UserAccount }> {
+  const result = await apiFetch<{ token: string; user: UserAccount }>('/auth/setup-admin', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  setAuthToken(result.token);
+  return result;
+}
+
+export async function resetWorkspaceData(payload: {
+  confirm: string;
+  keep_staff?: boolean;
+}): Promise<{ ok: boolean; remaining_admins: number }> {
+  return apiFetch('/settings/reset-data', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+let activeCurrency: 'USD' | 'KES' | 'EUR' | 'GBP' = 'KES';
+
+export function setWorkspaceCurrency(currency: 'USD' | 'KES' | 'EUR' | 'GBP'): void {
+  activeCurrency = currency;
+}
+
 export function formatCurrency(amount: number): string {
+  const num = Number(amount || 0);
+  if (activeCurrency === 'KES') {
+    const formatted = new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(Math.abs(num));
+    return num < 0 ? `-KSh ${formatted}` : `KSh ${formatted}`;
+  }
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
-    currency: 'USD',
+    currency: activeCurrency,
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  }).format(Number(amount || 0));
+  }).format(num);
 }
 
 export function formatTimestamp(iso: string | null | undefined): string {
