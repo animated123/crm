@@ -141,7 +141,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   // Paystack gateway checkout state
   const [paystackStatus, setPaystackStatus] = useState<PaystackConfigStatus | null>(null);
   const [paystackTxs, setPaystackTxs] = useState<PaystackTransactionRecord[]>([]);
-  const [psMode, setPsMode] = useState<'checkout' | 'mpesa'>('checkout');
+  const [psMode, setPsMode] = useState<'checkout' | 'mpesa'>('mpesa');
   const [psChannel, setPsChannel] = useState<
     'All Channels' | 'Mobile Money' | 'Card Gateway' | 'Bank Transfer'
   >('All Channels');
@@ -367,10 +367,10 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
     return () => window.clearInterval(timer);
   }, [paystackModalInvoice, mpesaSession?.reference, handleVerifyPaystackRef]);
 
-  function openPaystackModal(inv: InvoiceRecord) {
+  function openPaystackModal(inv: InvoiceRecord, mode: 'mpesa' | 'checkout' = 'mpesa') {
     const client = clients.find((c) => c.id === inv.client_id);
     setPaystackModalInvoice(inv);
-    setPsMode('checkout');
+    setPsMode(mode);
     setPsChannel('All Channels');
     setPsAmount(String(inv.balance_due));
     setPsEmail(client?.email || user.email || '');
@@ -681,7 +681,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                             setPayAmount(String(inv.balance_due));
                             setPayRef(`TXN-${Date.now().toString().slice(-6)}`);
                           }}
-                          className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-800 whitespace-nowrap"
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                         >
                           <CreditCard className="h-3 w-3" />
                           Record Pay
@@ -690,11 +690,11 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                       {inv.balance_due > 0 && (
                         <button
                           type="button"
-                          onClick={() => openPaystackModal(inv)}
-                          className="inline-flex items-center gap-1 rounded bg-blue-700 px-2 py-1 text-[11px] font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                          onClick={() => openPaystackModal(inv, 'mpesa')}
+                          className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-800 whitespace-nowrap"
                         >
-                          <ShieldCheck className="h-3 w-3" />
-                          {isClient ? 'Pay with Paystack' : 'Paystack'}
+                          <Smartphone className="h-3 w-3" />
+                          Pay Now
                         </button>
                       )}
                     </div>
@@ -1240,6 +1240,83 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
             matchedClient?.email ||
             '';
 
+          const invoiceData =
+            printDoc.kind === 'Invoice'
+              ? invoices.find((i) => i.id === printDoc.data.id) || (printDoc.data as InvoiceRecord)
+              : null;
+
+          const verifiedMpesaRows = (() => {
+            if (!invoiceData) return [];
+            const invPayments =
+              invoiceData.payments && invoiceData.payments.length > 0
+                ? invoiceData.payments
+                : payments.filter((p) => p.invoice_id === invoiceData.id);
+            const invPaystackTxs = paystackTxs.filter(
+              (tx) =>
+                tx.invoice_id === invoiceData.id &&
+                tx.status === 'Success' &&
+                (tx.channel.toLowerCase().includes('mobile') ||
+                  tx.channel.toLowerCase().includes('mpesa')),
+            );
+
+            const txByPaymentId = new Map<number, PaystackTransactionRecord>();
+            const txByRef = new Map<string, PaystackTransactionRecord>();
+            for (const tx of invPaystackTxs) {
+              if (tx.payment_id) txByPaymentId.set(tx.payment_id, tx);
+              txByRef.set(tx.reference, tx);
+            }
+
+            const seenRefs = new Set<string>();
+            const rows: Array<{
+              key: string;
+              receiptNumber: string;
+              reference: string;
+              channelLabel: string;
+              paidAt: string;
+              verificationNote: string;
+              amount: number;
+            }> = [];
+
+            for (const p of invPayments) {
+              if (p.status !== 'Completed') continue;
+              const linkedTx = txByPaymentId.get(p.id) || txByRef.get(p.reference);
+              const isMpesa =
+                p.method === 'Mobile Money' ||
+                Boolean(linkedTx) ||
+                p.notes.toLowerCase().includes('mpesa') ||
+                p.notes.toLowerCase().includes('mobile_money');
+              if (!isMpesa) continue;
+              seenRefs.add(p.reference);
+              rows.push({
+                key: `pay-${p.id}`,
+                receiptNumber: p.receipt_number,
+                reference: p.reference,
+                channelLabel: linkedTx ? 'M-Pesa (Paystack)' : 'M-Pesa',
+                paidAt: linkedTx?.paid_at || p.payment_date || p.created_at,
+                verificationNote:
+                  linkedTx?.gateway_response || p.notes || `Verified (${p.recorded_by})`,
+                amount: p.amount,
+              });
+            }
+
+            for (const tx of invPaystackTxs) {
+              if (seenRefs.has(tx.reference)) continue;
+              rows.push({
+                key: `tx-${tx.id}`,
+                receiptNumber: tx.payment_id ? `#${tx.payment_id}` : 'Verified',
+                reference: tx.reference,
+                channelLabel: 'M-Pesa (Paystack)',
+                paidAt: tx.paid_at || tx.updated_at || tx.created_at,
+                verificationNote: tx.gateway_response || 'Approved',
+                amount: tx.amount,
+              });
+            }
+
+            return rows.sort(
+              (a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime(),
+            );
+          })();
+
           return (
             <div className="print-sheet-wrapper fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4">
               <div className="print-sheet-card w-full max-w-2xl rounded-xl border border-slate-200 bg-white">
@@ -1254,7 +1331,23 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                         : 'Use Print for paper copies or Export PDF to save via your browser print dialog.'}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {printDoc.kind === 'Invoice' &&
+                      'balance_due' in printDoc.data &&
+                      printDoc.data.balance_due > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const invData = printDoc.data as InvoiceRecord;
+                            setPrintDoc(null);
+                            openPaystackModal(invData, 'mpesa');
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 whitespace-nowrap"
+                        >
+                          <Smartphone className="h-3.5 w-3.5" />
+                          Pay Now
+                        </button>
+                      )}
                     <button
                       type="button"
                       onClick={() => triggerPrintOrPdf(printDoc.kind, printDoc.data, 'print')}
@@ -1399,6 +1492,104 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                     </div>
                   </div>
 
+                  {printDoc.kind === 'Invoice' &&
+                    invoiceData &&
+                    invoiceData.balance_due > 0 && (
+                      <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-3">
+                        <div>
+                          <div className="font-semibold text-emerald-950">
+                            Pay Invoice via M-Pesa
+                          </div>
+                          <div className="text-[11px] text-emerald-800">
+                            Send an instant M-Pesa STK prompt to settle {formatCurrency(invoiceData.balance_due)}.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPrintDoc(null);
+                            openPaystackModal(invoiceData, 'mpesa');
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+                        >
+                          <Smartphone className="h-3.5 w-3.5" />
+                          Pay Now
+                        </button>
+                      </div>
+                    )}
+
+                  {printDoc.kind === 'Invoice' && (
+                    <div className="rounded-lg border border-slate-200 overflow-hidden">
+                      <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3.5 py-2">
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-700">
+                          <Smartphone className="h-3.5 w-3.5 text-emerald-700" />
+                          Verified M-Pesa Transaction History ({verifiedMpesaRows.length})
+                        </div>
+                        {verifiedMpesaRows.length > 0 && (
+                          <div className="font-mono text-[11px] font-semibold text-emerald-700 tabular-nums">
+                            Total Verified:{' '}
+                            {formatCurrency(
+                              verifiedMpesaRows.reduce((sum, r) => sum + Number(r.amount || 0), 0),
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <table className="w-full border-collapse text-left text-[11px]">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-white text-slate-500">
+                            <th className="px-3.5 py-2 font-medium">Receipt &amp; Reference</th>
+                            <th className="px-3 py-2 font-medium">Channel</th>
+                            <th className="px-3 py-2 font-medium">Paid At</th>
+                            <th className="px-3 py-2 font-medium">Status</th>
+                            <th className="px-3.5 py-2 text-right font-medium">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {verifiedMpesaRows.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={5}
+                                className="px-3.5 py-4 text-center text-slate-400"
+                              >
+                                No verified M-Pesa payments recorded for this invoice yet.
+                              </td>
+                            </tr>
+                          ) : (
+                            verifiedMpesaRows.map((row) => (
+                              <tr key={row.key}>
+                                <td className="px-3.5 py-2 align-top">
+                                  <div className="font-mono font-semibold text-slate-900">
+                                    {row.receiptNumber}
+                                  </div>
+                                  <div className="font-mono text-[10px] text-slate-500">
+                                    {row.reference}
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2 align-top text-slate-700">
+                                  {row.channelLabel}
+                                </td>
+                                <td className="px-3 py-2 align-top font-mono text-slate-600 tabular-nums">
+                                  {formatTimestamp(row.paidAt)}
+                                </td>
+                                <td className="px-3 py-2 align-top">
+                                  <span className="font-semibold text-emerald-700">Verified</span>
+                                  {row.verificationNote && (
+                                    <div className="max-w-[180px] truncate text-[10px] text-slate-500">
+                                      {row.verificationNote}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-3.5 py-2 text-right align-top font-mono font-semibold text-emerald-700 tabular-nums">
+                                  {formatCurrency(row.amount)}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
                   {printDoc.data.notes && (
                     <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-slate-600">
                       <div className="mb-1 text-[11px] font-semibold uppercase text-slate-400">
@@ -1520,7 +1711,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
               <div>
                 <div className="flex items-center gap-2">
                   <h3 className="font-display text-base font-semibold text-slate-900">
-                    Paystack Payment Checkout
+                    {psMode === 'mpesa' ? 'M-Pesa Payment Prompt' : 'Online Card & Bank Checkout'}
                   </h3>
                   <span
                     className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
@@ -1555,9 +1746,9 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
             <div className="space-y-4 p-6 text-xs">
               {paystackStatus && !paystackStatus.configured && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-amber-900">
-                  <div className="font-semibold">Paystack Secret Key Not Configured</div>
+                  <div className="font-semibold">M-Pesa Gateway Not Configured</div>
                   <p className="mt-1 text-[11px] leading-relaxed text-amber-800">
-                    Add <code className="font-mono font-semibold">PAYSTACK_SECRET_KEY</code> to your server environment secrets to activate live M-Pesa, card, and bank payments.
+                    Add <code className="font-mono font-semibold">PAYSTACK_SECRET_KEY</code> to your server environment secrets to activate live M-Pesa STK prompts, card, and bank payments.
                   </p>
                   {user.role === 'Admin' && onOpenPaystackSettings && (
                     <button
@@ -1568,7 +1759,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                       }}
                       className="mt-2 rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
                     >
-                      Open Paystack Settings
+                      Open Payment Settings
                     </button>
                   )}
                 </div>
@@ -1576,21 +1767,6 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
 
               {/* Payment Flow Mode Switcher */}
               <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-100 p-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPsMode('checkout');
-                    setPsNotice(null);
-                  }}
-                  className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium transition-colors ${
-                    psMode === 'checkout'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <CreditCard className="h-3.5 w-3.5" />
-                  Paystack Checkout
-                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1605,6 +1781,21 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                 >
                   <Smartphone className="h-3.5 w-3.5" />
                   M-Pesa STK Push
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPsMode('checkout');
+                    setPsNotice(null);
+                  }}
+                  className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium transition-colors ${
+                    psMode === 'checkout'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <CreditCard className="h-3.5 w-3.5" />
+                  Card &amp; Bank Checkout
                 </button>
               </div>
 
