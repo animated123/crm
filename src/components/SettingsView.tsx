@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   Copy,
+  CreditCard,
   FileCode2,
   KeyRound,
   Mail,
@@ -41,7 +42,7 @@ interface SettingsViewProps {
   onRefreshAll: () => Promise<void>;
 }
 
-type SettingsTab = 'general' | 'users' | 'firebase' | 'resend' | 'templates';
+type SettingsTab = 'general' | 'users' | 'firebase' | 'resend' | 'paystack' | 'templates';
 
 function escapePreviewHtml(val: string): string {
   return val
@@ -91,6 +92,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // Resend test states
   const [testEmailRecipient, setTestEmailRecipient] = useState(currentUser.email);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [copiedPaystackWebhook, setCopiedPaystackWebhook] = useState(false);
   const [simFrom, setSimFrom] = useState('client.ops@example.com');
   const [simSubject, setSimSubject] = useState('Core Switch Uplink Alarm');
   const [simBody, setSimBody] = useState(
@@ -536,6 +538,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const fbClient = getFirebaseClientSummary();
   const webhookEndpoint = `${typeof window !== 'undefined' ? window.location.origin : ''}${status?.resend_webhook_url || '/api/webhooks/resend-inbound'}`;
+  const paystackWebhookEndpoint = `${typeof window !== 'undefined' ? window.location.origin : ''}${status?.paystack_webhook_url || '/api/payments/paystack/webhook'}`;
 
   const filteredUsers = users.filter((u) => {
     const q = userSearch.trim().toLowerCase();
@@ -566,6 +569,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               { key: 'users', label: `System Users (${users.length})`, icon: Users },
               { key: 'firebase', label: 'Firebase & Google Login', icon: Shield },
               { key: 'resend', label: 'Resend Inbound Email', icon: Mail },
+              { key: 'paystack', label: 'Paystack Payments', icon: CreditCard },
               { key: 'templates', label: 'Email Templates', icon: FileCode2 },
             ] as const
           ).map((t) => {
@@ -1320,6 +1324,101 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* TAB 4.5: PAYSTACK PAYMENTS */}
+      {subTab === 'paystack' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:grid-cols-3">
+            <div>
+              <div className="text-xs font-medium text-slate-500">Paystack Secret Key</div>
+              <div
+                className={`mt-1 text-sm font-semibold ${
+                  status?.paystack_configured
+                    ? status.paystack_mode === 'live'
+                      ? 'text-emerald-700'
+                      : 'text-blue-700'
+                    : 'text-amber-700'
+                }`}
+              >
+                {status?.paystack_configured
+                  ? status.paystack_mode === 'live'
+                    ? 'Live Mode Active (sk_live_...)'
+                    : 'Test Mode Active (sk_test_...)'
+                  : 'Missing PAYSTACK_SECRET_KEY'}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">
+                Secret keys are stored exclusively in server environment variables and never exposed to the browser.
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs font-medium text-slate-500">Currency &amp; Channels</div>
+              <div className="mt-1 text-sm font-semibold text-slate-900">
+                {settings.default_currency} &middot; M-Pesa, Card &amp; Bank
+              </div>
+              <div className="mt-1 text-xs text-slate-500">
+                {settings.default_currency === 'KES'
+                  ? 'KES enables Safaricom M-Pesa STK Push, Visa/Mastercard, and Bank Transfer.'
+                  : 'Switch Default Currency to KES in App Settings to enable direct M-Pesa STK Push.'}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs font-medium text-slate-500">Paystack Webhook Endpoint</div>
+              <div className="mt-1 flex items-center gap-1.5">
+                <code className="truncate rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-blue-700">
+                  {paystackWebhookEndpoint}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(paystackWebhookEndpoint);
+                    setCopiedPaystackWebhook(true);
+                    setTimeout(() => setCopiedPaystackWebhook(false), 2000);
+                  }}
+                  className="rounded border border-slate-300 p-1.5 text-slate-600 hover:bg-slate-50"
+                  title="Copy Paystack webhook URL"
+                >
+                  {copiedPaystackWebhook ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-700" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+              <div className="mt-1 font-mono text-[11px] text-slate-500">
+                Verified via HMAC-SHA512 (x-paystack-signature)
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 text-xs">
+            <h3 className="font-display text-sm font-semibold text-slate-900">
+              How Paystack Checkout &amp; Webhooks Work
+            </h3>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-slate-600 leading-relaxed">
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
+                <div className="font-semibold text-slate-900">1. Server Secret Key Setup</div>
+                <p>
+                  Set <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px] text-slate-800">PAYSTACK_SECRET_KEY</code> in your server environment secrets (e.g. <code className="font-mono text-[11px]">sk_test_...</code> for sandbox testing or <code className="font-mono text-[11px]">sk_live_...</code> for production).
+                </p>
+                <p>
+                  Checkout sessions initialize server-side via <code className="font-mono text-[11px]">/transaction/initialize</code> and open Paystack Inline using the single-use <code className="font-mono text-[11px]">access_code</code>.
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
+                <div className="font-semibold text-slate-900">2. Paystack Dashboard Webhook</div>
+                <p>
+                  In your Paystack Dashboard under <strong>Settings &rarr; API Keys &amp; Webhooks</strong>, paste the webhook URL above so asynchronous <code className="font-mono text-[11px]">charge.success</code> notifications automatically mark invoices Paid.
+                </p>
+                <p>
+                  Every webhook payload is authenticated with <code className="font-mono text-[11px]">x-paystack-signature</code> (HMAC-SHA512 over the raw body) and re-verified against Paystack before issuing a receipt.
+                </p>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

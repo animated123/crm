@@ -19,7 +19,8 @@ import {
   fetchAuthConfig,
   getAuthToken,
   getWebSocketUrl,
-  setAuthToken,
+  logoutSession,
+  restoreSession,
   setWorkspaceCurrency,
 } from './lib/api.ts';
 import { signOutFirebase } from './lib/firebase.ts';
@@ -72,9 +73,14 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<TabKey>('overview');
   const [settingsNavIntent, setSettingsNavIntent] = useState<{
-    subTab?: 'general' | 'users' | 'firebase' | 'resend' | 'templates';
+    subTab?: 'general' | 'users' | 'firebase' | 'resend' | 'paystack' | 'templates';
     templateKey?: 'campaign';
   }>({});
+  const [paystackReturnNotice, setPaystackReturnNotice] = useState<{
+    type: 'ok' | 'err' | 'info';
+    text: string;
+  } | null>(null);
+  const paystackHandledRef = useRef<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
@@ -189,6 +195,12 @@ export default function App() {
       if (cfg.default_currency) setWorkspaceCurrency(cfg.default_currency);
       setGoogleAuthEnabled(cfg.google_auth_enabled);
       setNeedsAdminSetup(Boolean(cfg.needs_admin_setup));
+
+      const restored = await restoreSession();
+      if (restored?.user) {
+        setUser(restored.user);
+        await loadWorkspaceData(restored.user);
+      }
     } catch (err) {
       setApiError(
         err instanceof Error
@@ -198,12 +210,66 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadWorkspaceData]);
 
   // Load public workspace branding, currency (KSh), and SSO config on startup
   useEffect(() => {
     void bootstrapAppConfig();
   }, [bootstrapAppConfig]);
+
+  // Verify Paystack hosted-checkout redirect returns (?reference=... or ?trxref=...)
+  useEffect(() => {
+    if (!user || user.role === 'Technician') return;
+    const params = new URLSearchParams(window.location.search);
+    const ref = (params.get('reference') || params.get('trxref') || '').trim();
+    if (!ref || paystackHandledRef.current === ref) return;
+    paystackHandledRef.current = ref;
+
+    params.delete('reference');
+    params.delete('trxref');
+    const qs = params.toString();
+    const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+    setActiveTab('billing');
+
+    void (async () => {
+      try {
+        const res = await apiFetch<{
+          status: 'Success' | 'Pending' | 'Failed';
+          alreadySettled?: boolean;
+          gateway_response: string;
+        }>('/payments/paystack/verify', {
+          method: 'POST',
+          body: JSON.stringify({ reference: ref }),
+        });
+
+        if (res.status === 'Success') {
+          setPaystackReturnNotice({
+            type: 'ok',
+            text: res.alreadySettled
+              ? `Paystack payment ${ref} was already verified and applied.`
+              : `Paystack payment ${ref} verified and recorded successfully.`,
+          });
+          await loadWorkspaceData(user);
+        } else if (res.status === 'Failed') {
+          setPaystackReturnNotice({
+            type: 'err',
+            text: `Paystack payment ${ref} failed: ${res.gateway_response || 'Declined'}`,
+          });
+        } else {
+          setPaystackReturnNotice({
+            type: 'info',
+            text: `Paystack payment ${ref} is still pending (${res.gateway_response || 'awaiting confirmation'}).`,
+          });
+        }
+      } catch (err) {
+        setPaystackReturnNotice({
+          type: 'err',
+          text: err instanceof Error ? err.message : `Unable to verify Paystack payment ${ref}.`,
+        });
+      }
+    })();
+  }, [user, loadWorkspaceData]);
 
   // Authenticated WebSocket listener for real-time updates
   useEffect(() => {
@@ -247,7 +313,7 @@ export default function App() {
   );
 
   const handleSignOut = useCallback(() => {
-    setAuthToken(null);
+    void logoutSession();
     void signOutFirebase().catch(() => {});
     setUser(null);
     setWsConnected(false);
@@ -678,6 +744,16 @@ export default function App() {
                   invoices={invoices}
                   payments={payments}
                   companyName={companyName}
+                  paystackNotice={paystackReturnNotice}
+                  onDismissPaystackNotice={() => setPaystackReturnNotice(null)}
+                  onOpenPaystackSettings={
+                    user.role === 'Admin'
+                      ? () => {
+                          setSettingsNavIntent({ subTab: 'paystack' });
+                          setActiveTab('settings');
+                        }
+                      : undefined
+                  }
                   onRefreshAll={() => loadWorkspaceData(user)}
                 />
               )}

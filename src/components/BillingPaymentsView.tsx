@@ -1,21 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import PaystackPop from '@paystack/inline-js';
 import {
   Check,
   CreditCard,
+  ExternalLink,
   FileDown,
   FileText,
   Plus,
   Printer,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
   Trash2,
-  Webhook,
   X,
 } from 'lucide-react';
-import { apiFetch, formatCurrency, formatDateOnly, resolveApiUrl } from '../lib/api.ts';
+import { apiFetch, formatCurrency, formatDateOnly, formatTimestamp } from '../lib/api.ts';
 import type {
   ClientRecord,
   CommercialLineItem,
   InvoiceRecord,
   PaymentRecord,
+  PaystackConfigStatus,
+  PaystackTransactionRecord,
   QuoteRecord,
   SiteRecord,
   StockItemRecord,
@@ -31,6 +37,9 @@ interface BillingPaymentsViewProps {
   invoices: InvoiceRecord[];
   payments: PaymentRecord[];
   companyName?: string;
+  paystackNotice?: { type: 'ok' | 'err' | 'info'; text: string } | null;
+  onDismissPaystackNotice?: () => void;
+  onOpenPaystackSettings?: () => void;
   onRefreshAll: () => Promise<void>;
 }
 
@@ -43,6 +52,9 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   invoices,
   payments,
   companyName = 'Codexict CRM',
+  paystackNotice = null,
+  onDismissPaystackNotice,
+  onOpenPaystackSettings,
   onRefreshAll,
 }) => {
   const [subTab, setSubTab] = useState<'invoices' | 'quotes' | 'payments'>('invoices');
@@ -52,7 +64,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
     data: QuoteRecord | InvoiceRecord;
   } | null>(null);
   const [payModalInvoice, setPayModalInvoice] = useState<InvoiceRecord | null>(null);
-  const [gatewayModalInvoice, setGatewayModalInvoice] = useState<InvoiceRecord | null>(null);
+  const [paystackModalInvoice, setPaystackModalInvoice] = useState<InvoiceRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [printModeHint, setPrintModeHint] = useState<'print' | 'pdf'>('print');
@@ -126,13 +138,37 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   const [payAmount, setPayAmount] = useState('');
   const [payNotes, setPayNotes] = useState('');
 
-  // Gateway webhook checkout state
-  const [gwChannel, setGwChannel] = useState<'Mobile Money' | 'Card Gateway'>('Mobile Money');
-  const [gwAmount, setGwAmount] = useState('');
-  const [gwSession, setGwSession] = useState<{
-    sessionRef: string;
-    amountDue: number;
+  // Paystack gateway checkout state
+  const [paystackStatus, setPaystackStatus] = useState<PaystackConfigStatus | null>(null);
+  const [paystackTxs, setPaystackTxs] = useState<PaystackTransactionRecord[]>([]);
+  const [psMode, setPsMode] = useState<'checkout' | 'mpesa'>('checkout');
+  const [psChannel, setPsChannel] = useState<
+    'All Channels' | 'Mobile Money' | 'Card Gateway' | 'Bank Transfer'
+  >('All Channels');
+  const [psAmount, setPsAmount] = useState('');
+  const [psEmail, setPsEmail] = useState('');
+  const [psPhone, setPsPhone] = useState('');
+  const [psBusy, setPsBusy] = useState(false);
+  const [verifyingRef, setVerifyingRef] = useState<string | null>(null);
+  const [psNotice, setPsNotice] = useState<{
+    type: 'ok' | 'err' | 'info';
+    text: string;
+  } | null>(null);
+  const [psSession, setPsSession] = useState<{
+    reference: string;
+    access_code: string;
+    authorization_url: string;
+    amount: number;
+    currency: string;
     channel: string;
+    customer_email: string;
+  } | null>(null);
+  const [mpesaSession, setMpesaSession] = useState<{
+    reference: string;
+    status: string;
+    display_text: string;
+    amount: number;
+    currency: string;
   } | null>(null);
 
   const canManage = user.role === 'Admin' || user.role === 'Dispatcher';
@@ -246,44 +282,214 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
     }
   }
 
-  async function handleInitiateGateway(inv: InvoiceRecord) {
-    setGatewayModalInvoice(inv);
-    setGwAmount(String(inv.balance_due));
-    setGwSession(null);
-    const res = await apiFetch<{
-      session: { sessionRef: string; amountDue: number; channel: string };
-    }>('/payments/initiate', {
-      method: 'POST',
-      body: JSON.stringify({ invoice_id: inv.id, channel: gwChannel }),
-    });
-    setGwSession(res.session);
+  const loadPaystackData = useCallback(async () => {
+    try {
+      const [statusRes, txRes] = await Promise.all([
+        apiFetch<{ status: PaystackConfigStatus }>('/payments/paystack/status'),
+        apiFetch<{ items: PaystackTransactionRecord[] }>('/payments/paystack/transactions'),
+      ]);
+      setPaystackStatus(statusRes.status);
+      setPaystackTxs(txRes.items || []);
+    } catch {
+      // Non-fatal if status temporarily unreachable
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPaystackData();
+  }, [loadPaystackData, payments.length]);
+
+  const handleVerifyPaystackRef = useCallback(
+    async (reference: string, silentPending = false) => {
+      setVerifyingRef(reference);
+      try {
+        const res = await apiFetch<{
+          status: 'Success' | 'Pending' | 'Failed';
+          alreadySettled?: boolean;
+          gateway_response: string;
+        }>('/payments/paystack/verify', {
+          method: 'POST',
+          body: JSON.stringify({ reference }),
+        });
+
+        await loadPaystackData();
+
+        if (res.status === 'Success') {
+          setPsNotice({
+            type: 'ok',
+            text: res.alreadySettled
+              ? `Payment ${reference} was already verified and settled.`
+              : `Payment ${reference} verified via Paystack and recorded on the invoice.`,
+          });
+          setMpesaSession(null);
+          setPsSession(null);
+          await onRefreshAll();
+        } else if (res.status === 'Failed') {
+          setPsNotice({
+            type: 'err',
+            text: `Paystack reported payment failed: ${res.gateway_response || 'Declined'}`,
+          });
+          setMpesaSession(null);
+        } else if (!silentPending) {
+          setPsNotice({
+            type: 'info',
+            text: `Payment ${reference} is still pending (${res.gateway_response || 'awaiting confirmation'}).`,
+          });
+        }
+        return res.status;
+      } catch (err) {
+        if (!silentPending) {
+          setPsNotice({
+            type: 'err',
+            text: err instanceof Error ? err.message : 'Unable to verify Paystack transaction.',
+          });
+        }
+        return null;
+      } finally {
+        setVerifyingRef(null);
+      }
+    },
+    [loadPaystackData, onRefreshAll],
+  );
+
+  // Automatic status check while waiting for M-Pesa STK PIN confirmation
+  useEffect(() => {
+    if (!paystackModalInvoice || !mpesaSession?.reference) return;
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      if (attempts > 10) {
+        window.clearInterval(timer);
+        return;
+      }
+      void handleVerifyPaystackRef(mpesaSession.reference, true);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [paystackModalInvoice, mpesaSession?.reference, handleVerifyPaystackRef]);
+
+  function openPaystackModal(inv: InvoiceRecord) {
+    const client = clients.find((c) => c.id === inv.client_id);
+    setPaystackModalInvoice(inv);
+    setPsMode('checkout');
+    setPsChannel('All Channels');
+    setPsAmount(String(inv.balance_due));
+    setPsEmail(client?.email || user.email || '');
+    setPsPhone(client?.phone || user.phone || '');
+    setPsSession(null);
+    setMpesaSession(null);
+    setPsNotice(null);
+    void loadPaystackData();
   }
 
-  async function handleSimulateWebhookCallback() {
-    if (!gatewayModalInvoice || !gwSession) return;
-    setSaving(true);
+  async function handleInitializePaystackCheckout(e: React.FormEvent) {
+    e.preventDefault();
+    if (!paystackModalInvoice) return;
+    setPsBusy(true);
+    setPsNotice(null);
     try {
-      const resp = await fetch(resolveApiUrl('/api/payments/webhook'), {
+      const callbackUrl = `${window.location.origin}${window.location.pathname}`;
+      const res = await apiFetch<{
+        transaction: {
+          reference: string;
+          access_code: string;
+          authorization_url: string;
+          amount: number;
+          currency: string;
+          channel: string;
+          customer_email: string;
+        };
+      }>('/payments/paystack/initialize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          invoiceId: gatewayModalInvoice.id,
-          amount: Number(gwAmount || gwSession.amountDue),
-          reference: gwSession.sessionRef,
-          method: gwChannel,
+          invoice_id: paystackModalInvoice.id,
+          amount: Number(psAmount),
+          channel: psChannel,
+          email: psEmail.trim(),
+          callback_url: callbackUrl,
         }),
       });
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => ({}));
-        throw new Error(err.error || 'Webhook simulation failed');
+
+      const tx = res.transaction;
+      setPsSession(tx);
+      setMpesaSession(null);
+      void loadPaystackData();
+
+      try {
+        const paystack = new PaystackPop();
+        paystack.resumeTransaction(tx.access_code, {
+          onSuccess: (result) => {
+            setPsNotice({
+              type: 'info',
+              text: `Checkout completed (${result.reference}). Verifying with Paystack...`,
+            });
+            void handleVerifyPaystackRef(result.reference || tx.reference);
+          },
+          onCancel: () => {
+            setPsNotice({
+              type: 'info',
+              text: 'Paystack popup closed. You can resume checkout, use the hosted link, or verify payment status below.',
+            });
+          },
+          onError: (err) => {
+            setPsNotice({
+              type: 'err',
+              text: err?.message || 'Paystack popup failed to load. Try the hosted checkout link below.',
+            });
+          },
+        });
+      } catch {
+        setPsNotice({
+          type: 'info',
+          text: 'Checkout session initialized. Continue via the Hosted Paystack Page link below.',
+        });
       }
-      setGatewayModalInvoice(null);
-      setGwSession(null);
-      await onRefreshAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Webhook failed');
+      setPsNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to start Paystack checkout.',
+      });
     } finally {
-      setSaving(false);
+      setPsBusy(false);
+    }
+  }
+
+  async function handleSendMpesaStk(e: React.FormEvent) {
+    e.preventDefault();
+    if (!paystackModalInvoice) return;
+    setPsBusy(true);
+    setPsNotice(null);
+    try {
+      const res = await apiFetch<{
+        charge: {
+          reference: string;
+          status: string;
+          display_text: string;
+          amount: number;
+          currency: string;
+        };
+      }>('/payments/paystack/charge-mpesa', {
+        method: 'POST',
+        body: JSON.stringify({
+          invoice_id: paystackModalInvoice.id,
+          amount: Number(psAmount),
+          phone: psPhone.trim(),
+          email: psEmail.trim(),
+        }),
+      });
+      setMpesaSession(res.charge);
+      setPsSession(null);
+      setPsNotice({
+        type: 'info',
+        text: res.charge.display_text,
+      });
+      void loadPaystackData();
+    } catch (err) {
+      setPsNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to trigger M-Pesa STK prompt.',
+      });
+    } finally {
+      setPsBusy(false);
     }
   }
 
@@ -354,6 +560,29 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
           </div>
         )}
       </div>
+
+      {paystackNotice && (
+        <div
+          className={`no-print flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs font-medium ${
+            paystackNotice.type === 'ok'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : paystackNotice.type === 'err'
+                ? 'border-red-200 bg-red-50 text-red-700'
+                : 'border-blue-200 bg-blue-50 text-blue-800'
+          }`}
+        >
+          <span>{paystackNotice.text}</span>
+          {onDismissPaystackNotice && (
+            <button
+              type="button"
+              onClick={onDismissPaystackNotice}
+              className="rounded p-0.5 hover:bg-black/5"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
 
       {error && (
         <div className="no-print rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
@@ -461,11 +690,11 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                       {inv.balance_due > 0 && (
                         <button
                           type="button"
-                          onClick={() => void handleInitiateGateway(inv)}
+                          onClick={() => openPaystackModal(inv)}
                           className="inline-flex items-center gap-1 rounded bg-blue-700 px-2 py-1 text-[11px] font-medium text-white hover:bg-blue-800 whitespace-nowrap"
                         >
-                          <Webhook className="h-3 w-3" />
-                          {isClient ? 'Pay Online' : 'Gateway'}
+                          <ShieldCheck className="h-3 w-3" />
+                          {isClient ? 'Pay with Paystack' : 'Paystack'}
                         </button>
                       )}
                     </div>
@@ -578,45 +807,162 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
         </div>
       )}
 
-      {/* Payments Table */}
+      {/* Payments & Paystack Logs */}
       {subTab === 'payments' && (
-        <div className="no-print overflow-x-auto rounded-xl border border-slate-200 bg-white">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/70 font-medium text-slate-500">
-                <th className="px-5 py-2.5">Receipt</th>
-                <th className="px-4 py-2.5">Invoice &amp; Client</th>
-                <th className="px-4 py-2.5">Method &amp; Reference</th>
-                <th className="px-4 py-2.5">Date</th>
-                <th className="px-4 py-2.5">Recorded By</th>
-                <th className="px-5 py-2.5 text-right">Amount</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {payments.map((p) => (
-                <tr key={p.id} className="hover:bg-slate-50">
-                  <td className="px-5 py-3 font-mono font-semibold text-slate-900">
-                    {p.receipt_number}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="font-mono font-medium text-slate-800">{p.invoice_number}</div>
-                    <div className="text-[11px] text-slate-500">{p.client_name}</div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="text-slate-800">{p.method}</div>
-                    <div className="font-mono text-[11px] text-slate-500">{p.reference}</div>
-                  </td>
-                  <td className="px-4 py-3 font-mono text-slate-600 tabular-nums">
-                    {formatDateOnly(p.payment_date)}
-                  </td>
-                  <td className="px-4 py-3 text-slate-700">{p.recorded_by}</td>
-                  <td className="px-5 py-3 text-right font-mono font-semibold text-emerald-700 tabular-nums">
-                    {formatCurrency(p.amount)}
-                  </td>
+        <div className="no-print space-y-5">
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 font-medium text-slate-500">
+                  <th className="px-5 py-2.5">Receipt</th>
+                  <th className="px-4 py-2.5">Invoice &amp; Client</th>
+                  <th className="px-4 py-2.5">Method &amp; Reference</th>
+                  <th className="px-4 py-2.5">Date</th>
+                  <th className="px-4 py-2.5">Recorded By</th>
+                  <th className="px-5 py-2.5 text-right">Amount</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {payments.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-8 text-center text-slate-400">
+                      No completed payment receipts recorded yet.
+                    </td>
+                  </tr>
+                ) : (
+                  payments.map((p) => (
+                    <tr key={p.id} className="hover:bg-slate-50">
+                      <td className="px-5 py-3 font-mono font-semibold text-slate-900">
+                        {p.receipt_number}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-mono font-medium text-slate-800">
+                          {p.invoice_number}
+                        </div>
+                        <div className="text-[11px] text-slate-500">{p.client_name}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="text-slate-800">{p.method}</div>
+                        <div className="font-mono text-[11px] text-slate-500">{p.reference}</div>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-slate-600 tabular-nums">
+                        {formatDateOnly(p.payment_date)}
+                      </td>
+                      <td className="px-4 py-3 text-slate-700">{p.recorded_by}</td>
+                      <td className="px-5 py-3 text-right font-mono font-semibold text-emerald-700 tabular-nums">
+                        {formatCurrency(p.amount)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Paystack Checkout & M-Pesa Attempts */}
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3">
+              <div>
+                <h4 className="font-display text-xs font-semibold uppercase tracking-wide text-slate-700">
+                  Paystack Gateway Sessions &amp; M-Pesa Attempts
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Live checkout initializations, STK push prompts, and verified webhook settlements.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadPaystackData()}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Refresh
+              </button>
+            </div>
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 font-medium text-slate-500">
+                  <th className="px-5 py-2.5">Reference</th>
+                  <th className="px-4 py-2.5">Invoice &amp; Client</th>
+                  <th className="px-4 py-2.5">Channel</th>
+                  <th className="px-4 py-2.5">Gateway Status</th>
+                  <th className="px-4 py-2.5">Timestamp</th>
+                  <th className="px-4 py-2.5 text-right">Amount</th>
+                  <th className="px-5 py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {paystackTxs.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-5 py-8 text-center text-slate-400">
+                      No Paystack checkout attempts logged yet. Click &ldquo;Paystack&rdquo; on any open invoice to begin.
+                    </td>
+                  </tr>
+                ) : (
+                  paystackTxs.map((tx) => (
+                    <tr key={tx.id} className="hover:bg-slate-50">
+                      <td className="px-5 py-3">
+                        <div className="font-mono font-semibold text-slate-900">
+                          {tx.reference}
+                        </div>
+                        <div className="text-[11px] text-slate-500">{tx.customer_email || '—'}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-mono font-medium text-slate-800">
+                          {tx.invoice_number || `INV #${tx.invoice_id}`}
+                        </div>
+                        <div className="text-[11px] text-slate-500">{tx.client_name || ''}</div>
+                      </td>
+                      <td className="px-4 py-3 text-slate-700">{tx.channel}</td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`font-semibold ${
+                            tx.status === 'Success'
+                              ? 'text-emerald-700'
+                              : tx.status === 'Failed' || tx.status === 'Abandoned'
+                                ? 'text-red-600'
+                                : 'text-amber-700'
+                          }`}
+                        >
+                          {tx.status}
+                        </span>
+                        {tx.gateway_response && (
+                          <div className="max-w-[220px] truncate text-[11px] text-slate-500">
+                            {tx.gateway_response}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-[11px] text-slate-500">
+                        {formatTimestamp(tx.paid_at || tx.created_at)}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                        {tx.currency} {Number(tx.amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                      <td className="px-5 py-3 text-right">
+                        {tx.status === 'Pending' ? (
+                          <button
+                            type="button"
+                            disabled={verifyingRef === tx.reference}
+                            onClick={() => void handleVerifyPaystackRef(tx.reference)}
+                            className="inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
+                          >
+                            <RefreshCw
+                              className={`h-3 w-3 ${verifyingRef === tx.reference ? 'animate-spin' : ''}`}
+                            />
+                            {verifyingRef === tx.reference ? 'Verifying...' : 'Verify'}
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">
+                            {tx.payment_id ? 'Settled' : '—'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -1166,76 +1512,326 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
         </div>
       )}
 
-      {/* Server Payment Gateway & Webhook Callback Modal */}
-      {gatewayModalInvoice && (
-        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
-          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white">
+      {/* Paystack Checkout & M-Pesa STK Modal */}
+      {paystackModalInvoice && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/45 p-4">
+          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white">
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
               <div>
-                <h3 className="font-display text-base font-semibold text-slate-900">
-                  Online Payment Gateway &amp; Webhook
-                </h3>
-                <p className="font-mono text-xs text-slate-500">
-                  {gatewayModalInvoice.invoice_number} · Due{' '}
-                  {formatCurrency(gatewayModalInvoice.balance_due)}
+                <div className="flex items-center gap-2">
+                  <h3 className="font-display text-base font-semibold text-slate-900">
+                    Paystack Payment Checkout
+                  </h3>
+                  <span
+                    className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                      paystackStatus?.mode === 'live'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : paystackStatus?.mode === 'test'
+                          ? 'bg-blue-100 text-blue-800'
+                          : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {paystackStatus?.mode === 'live'
+                      ? 'Live'
+                      : paystackStatus?.mode === 'test'
+                        ? 'Test Mode'
+                        : 'Not Configured'}
+                  </span>
+                </div>
+                <p className="mt-0.5 font-mono text-xs text-slate-500">
+                  {paystackModalInvoice.invoice_number} &middot; {paystackModalInvoice.client_name} &middot; Balance{' '}
+                  {formatCurrency(paystackModalInvoice.balance_due)}
                 </p>
               </div>
-              <button type="button" onClick={() => setGatewayModalInvoice(null)}>
-                <X className="h-4 w-4 text-slate-400" />
+              <button
+                type="button"
+                onClick={() => setPaystackModalInvoice(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="space-y-4 p-6 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block font-medium text-slate-700">Gateway Channel</label>
-                  <select
-                    value={gwChannel}
-                    onChange={(e) =>
-                      setGwChannel(e.target.value as 'Mobile Money' | 'Card Gateway')
-                    }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="Mobile Money">Mobile Money STK</option>
-                    <option value="Card Gateway">Card Gateway</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block font-medium text-slate-700">Amount</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    value={gwAmount}
-                    onChange={(e) => setGwAmount(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
-                  />
-                </div>
-              </div>
 
-              {gwSession && (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-700">
-                  <div>Session Ref: {gwSession.sessionRef}</div>
-                  <div>Webhook Endpoint: POST /api/payments/webhook</div>
+            <div className="space-y-4 p-6 text-xs">
+              {paystackStatus && !paystackStatus.configured && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-amber-900">
+                  <div className="font-semibold">Paystack Secret Key Not Configured</div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-amber-800">
+                    Add <code className="font-mono font-semibold">PAYSTACK_SECRET_KEY</code> to your server environment secrets to activate live M-Pesa, card, and bank payments.
+                  </p>
+                  {user.role === 'Admin' && onOpenPaystackSettings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaystackModalInvoice(null);
+                        onOpenPaystackSettings();
+                      }}
+                      className="mt-2 rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                    >
+                      Open Paystack Settings
+                    </button>
+                  )}
                 </div>
               )}
 
-              <div className="flex justify-end gap-2">
+              {/* Payment Flow Mode Switcher */}
+              <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-100 p-1">
                 <button
                   type="button"
-                  onClick={() => setGatewayModalInvoice(null)}
-                  className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-700"
+                  onClick={() => {
+                    setPsMode('checkout');
+                    setPsNotice(null);
+                  }}
+                  className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium transition-colors ${
+                    psMode === 'checkout'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  Close
+                  <CreditCard className="h-3.5 w-3.5" />
+                  Paystack Checkout
                 </button>
                 <button
                   type="button"
-                  disabled={saving || !gwSession}
-                  onClick={() => void handleSimulateWebhookCallback()}
-                  className="rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800 disabled:opacity-50"
+                  onClick={() => {
+                    setPsMode('mpesa');
+                    setPsNotice(null);
+                  }}
+                  className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium transition-colors ${
+                    psMode === 'mpesa'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  {saving ? 'Settling...' : 'Confirm & Trigger Webhook'}
+                  <Smartphone className="h-3.5 w-3.5" />
+                  M-Pesa STK Push
                 </button>
               </div>
+
+              {psNotice && (
+                <div
+                  className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+                    psNotice.type === 'ok'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : psNotice.type === 'err'
+                        ? 'border-red-200 bg-red-50 text-red-700'
+                        : 'border-blue-200 bg-blue-50 text-blue-800'
+                  }`}
+                >
+                  {psNotice.text}
+                </div>
+              )}
+
+              {psMode === 'checkout' ? (
+                <form onSubmit={handleInitializePaystackCheckout} className="space-y-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block font-medium text-slate-700">
+                        Allowed Paystack Channels
+                      </label>
+                      <select
+                        value={psChannel}
+                        onChange={(e) =>
+                          setPsChannel(
+                            e.target.value as
+                              | 'All Channels'
+                              | 'Mobile Money'
+                              | 'Card Gateway'
+                              | 'Bank Transfer',
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+                      >
+                        <option value="All Channels">All Channels (M-Pesa, Card, Bank)</option>
+                        <option value="Mobile Money">M-Pesa / Mobile Money</option>
+                        <option value="Card Gateway">Visa / Mastercard</option>
+                        <option value="Bank Transfer">Bank Transfer</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-medium text-slate-700">
+                        Amount ({paystackStatus?.currency || 'KES'})
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="1"
+                        max={paystackModalInvoice.balance_due}
+                        required
+                        value={psAmount}
+                        onChange={(e) => setPsAmount(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block font-medium text-slate-700">
+                      Customer Receipt Email
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={psEmail}
+                      onChange={(e) => setPsEmail(e.target.value)}
+                      placeholder="billing@client.co.ke"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
+                    />
+                  </div>
+
+                  {psSession && (
+                    <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-500">Transaction Reference</span>
+                        <span className="font-mono font-semibold text-slate-900">
+                          {psSession.reference}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <a
+                          href={psSession.authorization_url}
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-800 hover:bg-slate-100"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          Open Hosted Paystack Page
+                        </a>
+                        <button
+                          type="button"
+                          disabled={verifyingRef === psSession.reference}
+                          onClick={() => void handleVerifyPaystackRef(psSession.reference)}
+                          className="inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 px-2.5 py-1.5 text-[11px] font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3 w-3 ${
+                              verifyingRef === psSession.reference ? 'animate-spin' : ''
+                            }`}
+                          />
+                          Verify Payment Status
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setPaystackModalInvoice(null)}
+                      className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Close
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={psBusy || !paystackStatus?.configured}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800 disabled:opacity-50"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      {psBusy ? 'Initializing...' : 'Open Paystack Checkout'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <form onSubmit={handleSendMpesaStk} className="space-y-3">
+                  {paystackStatus && paystackStatus.currency !== 'KES' && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-800">
+                      Direct M-Pesa STK Push requires workspace currency to be <code className="font-mono font-semibold">KES</code>. Current currency is {paystackStatus.currency}.
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block font-medium text-slate-700">
+                        Safaricom M-Pesa Phone
+                      </label>
+                      <input
+                        type="tel"
+                        required
+                        value={psPhone}
+                        onChange={(e) => setPsPhone(e.target.value)}
+                        placeholder="0712345678 or +254712345678"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-medium text-slate-700">
+                        Amount (KES)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="1"
+                        max={paystackModalInvoice.balance_due}
+                        required
+                        value={psAmount}
+                        onChange={(e) => setPsAmount(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block font-medium text-slate-700">
+                      Customer Email
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={psEmail}
+                      onChange={(e) => setPsEmail(e.target.value)}
+                      placeholder="billing@client.co.ke"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
+                    />
+                  </div>
+
+                  {mpesaSession && (
+                    <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-medium text-emerald-900">M-Pesa Reference</span>
+                        <span className="font-mono font-semibold text-emerald-950">
+                          {mpesaSession.reference}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-emerald-900">{mpesaSession.display_text}</p>
+                      <button
+                        type="button"
+                        disabled={verifyingRef === mpesaSession.reference}
+                        onClick={() => void handleVerifyPaystackRef(mpesaSession.reference)}
+                        className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${
+                            verifyingRef === mpesaSession.reference ? 'animate-spin' : ''
+                          }`}
+                        />
+                        {verifyingRef === mpesaSession.reference
+                          ? 'Checking M-Pesa Status...'
+                          : 'Check / Verify M-Pesa Payment'}
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setPaystackModalInvoice(null)}
+                      className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Close
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={
+                        psBusy ||
+                        !paystackStatus?.configured ||
+                        paystackStatus.currency !== 'KES'
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+                    >
+                      <Smartphone className="h-3.5 w-3.5" />
+                      {psBusy ? 'Sending STK Prompt...' : 'Send M-Pesa STK Prompt'}
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           </div>
         </div>

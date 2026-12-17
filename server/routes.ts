@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import express, { type Request, type Response, type Router } from 'express';
 import {
   db,
+  getNextSequentialCode,
   hashPassword,
   isAutoAdminEmail,
   resetOperationalData,
@@ -9,8 +10,10 @@ import {
   verifyPassword,
 } from './db.ts';
 import {
+  clearSessionCookie,
   requireAuth,
   requireRoles,
+  setSessionCookie,
   signToken,
   type AuthenticatedRequest,
 } from './auth.ts';
@@ -36,8 +39,14 @@ import {
 } from './services/firebaseAuthService.ts';
 import { getAppSettings, updateAppSettings } from './services/settingsService.ts';
 import {
+  chargePaystackMpesa,
   createGatewayPaymentSession,
+  getPaystackConfigStatus,
+  handlePaystackWebhookEvent,
+  initializePaystackTransaction,
+  listPaystackTransactions,
   recordPaymentAndUpdateInvoice,
+  verifyAndSettlePaystackTransaction,
   verifyPaymentWebhookSignature,
 } from './services/paymentService.ts';
 import {
@@ -347,6 +356,7 @@ export function createApiRouter(): Router {
 
     const { password_hash: _ph, ...user } = row;
     const token = signToken(user);
+    setSessionCookie(req, res, token);
     res.json({ token, user });
   });
 
@@ -403,8 +413,7 @@ export function createApiRouter(): Router {
       if (matchedClient) {
         clientId = matchedClient.id;
       } else {
-        const clientCnt = (db.prepare('SELECT COUNT(*) as cnt FROM clients').get() as { cnt: number }).cnt;
-        const clientCode = `CL-${1001 + clientCnt}`;
+        const clientCode = getNextSequentialCode('clients', 'client_code', 'CL-', 1001);
         const clientDisplayName = companyNameInput || name;
         const clientType = companyNameInput ? 'Corporate' : 'Individual';
         const insClient = db
@@ -437,6 +446,7 @@ export function createApiRouter(): Router {
 
     broadcastEvent('users:updated', { userId: createdUser.id });
     const token = signToken(createdUser);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: createdUser });
   });
 
@@ -478,6 +488,7 @@ export function createApiRouter(): Router {
       .get(Number(ins.lastInsertRowid)) as unknown as UserAccount;
 
     const token = signToken(createdUser);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: createdUser });
   });
 
@@ -566,6 +577,7 @@ export function createApiRouter(): Router {
         .get(existing.id) as unknown as UserAccount;
 
       const token = signToken(updatedUser);
+      setSessionCookie(req, res, token);
       res.json({ token, user: updatedUser });
       return;
     }
@@ -606,8 +618,7 @@ export function createApiRouter(): Router {
         if (matchedClient) {
           clientId = matchedClient.id;
         } else {
-          const clientCnt = (db.prepare('SELECT COUNT(*) as cnt FROM clients').get() as { cnt: number }).cnt;
-          const clientCode = `CL-${1001 + clientCnt}`;
+          const clientCode = getNextSequentialCode('clients', 'client_code', 'CL-', 1001);
           const insClient = db
             .prepare(
               `INSERT INTO clients (client_code, type, name, contact_person, email, phone, tax_id, billing_address, payment_terms, notes, created_at)
@@ -654,11 +665,19 @@ export function createApiRouter(): Router {
 
     broadcastEvent('users:updated', { userId: createdUser.id });
     const token = signToken(createdUser);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: createdUser });
   });
 
+  router.post('/auth/logout', (req, res) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
   router.get('/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
-    res.json({ user: req.user });
+    const token = signToken(req.user!);
+    setSessionCookie(req, res, token);
+    res.json({ user: req.user, token });
   });
 
   router.get('/users/technicians', requireAuth, (_req, res) => {
@@ -673,8 +692,10 @@ export function createApiRouter(): Router {
 
   // ── Payment Webhook (Gateway Callback, verified via HMAC) ──────────────────
   router.post('/payments/webhook', (req, res) => {
-    const rawBody = JSON.stringify(req.body || {});
-    const signature = String(req.headers['x-webhook-signature'] || '');
+    const rawBody = (req as Request & { rawBody?: string }).rawBody || JSON.stringify(req.body || {});
+    const signature = String(
+      req.headers['x-paystack-signature'] || req.headers['x-webhook-signature'] || '',
+    );
     if (!verifyPaymentWebhookSignature(rawBody, signature)) {
       res.status(401).json({ error: 'Invalid webhook signature.' });
       return;
@@ -706,6 +727,24 @@ export function createApiRouter(): Router {
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Webhook failed' });
+    }
+  });
+
+  // ── Paystack Webhook (HMAC-SHA512 raw-body signature verified) ─────────────
+  router.post('/payments/paystack/webhook', async (req, res) => {
+    const rawBody = (req as Request & { rawBody?: string }).rawBody || '';
+    const signature = String(req.headers['x-paystack-signature'] || '');
+    try {
+      const result = await handlePaystackWebhookEvent(rawBody, signature);
+      res.status(200).json(result);
+    } catch (err) {
+      const statusCode =
+        err instanceof Error && typeof (err as Error & { statusCode?: number }).statusCode === 'number'
+          ? (err as Error & { statusCode?: number }).statusCode!
+          : 400;
+      res.status(statusCode).json({
+        error: err instanceof Error ? err.message : 'Paystack webhook error',
+      });
     }
   });
 
@@ -797,7 +836,14 @@ export function createApiRouter(): Router {
     const specialty = String(req.body?.specialty || '').trim();
     const password = String(req.body?.password || '');
     const authMode = req.body?.auth_provider === 'google' ? 'google' : password ? 'local' : 'google';
-    const rawClientId = role === 'Client' && req.body?.client_id ? Number(req.body.client_id) : null;
+    const parsedClientId =
+      role === 'Client' && req.body?.client_id !== undefined && req.body?.client_id !== null && String(req.body.client_id).trim() !== ''
+        ? Number(req.body.client_id)
+        : null;
+    const rawClientId =
+      parsedClientId !== null && Number.isInteger(parsedClientId) && parsedClientId > 0
+        ? parsedClientId
+        : null;
 
     if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       res.status(400).json({ error: 'Valid full name and email address are required.' });
@@ -834,59 +880,69 @@ export function createApiRouter(): Router {
       ? hashPassword(password)
       : hashPassword(crypto.randomBytes(32).toString('hex'));
 
-    const createdUser = runInTransaction(() => {
-      let resolvedClientId = role === 'Client' ? rawClientId : null;
-      if (role === 'Client' && !resolvedClientId) {
-        const matchedClient = db
-          .prepare('SELECT id FROM clients WHERE LOWER(email) = ? LIMIT 1')
-          .get(email) as { id: number } | undefined;
-        if (matchedClient) {
-          resolvedClientId = matchedClient.id;
-        } else {
-          const clientCnt = (db.prepare('SELECT COUNT(*) as cnt FROM clients').get() as { cnt: number }).cnt;
-          const insClient = db
-            .prepare(
-              `INSERT INTO clients (client_code, type, name, contact_person, email, phone, tax_id, billing_address, payment_terms, notes, created_at)
-               VALUES (?, 'Individual', ?, ?, ?, ?, '', 'Created from System User setup', 'Net 15', '', ?)`,
-            )
-            .run(`CL-${1001 + clientCnt}`, name, name, email, phone || 'Pending', now);
-          resolvedClientId = Number(insClient.lastInsertRowid);
-          db.prepare(
-            `INSERT INTO sites (client_id, name, branch_code, address, city, site_contact, site_phone, access_notes, created_at)
-             VALUES (?, 'Primary Site', 'MAIN', 'Pending verification', 'Nairobi', ?, ?, '', ?)`,
-          ).run(resolvedClientId, name, phone || '', now);
+    try {
+      const createdUser = runInTransaction(() => {
+        let resolvedClientId = role === 'Client' ? rawClientId : null;
+        if (role === 'Client' && !resolvedClientId) {
+          const matchedClient = db
+            .prepare('SELECT id FROM clients WHERE LOWER(email) = ? LIMIT 1')
+            .get(email) as { id: number } | undefined;
+          if (matchedClient) {
+            resolvedClientId = matchedClient.id;
+          } else {
+            const clientCode = getNextSequentialCode('clients', 'client_code', 'CL-', 1001);
+            const insClient = db
+              .prepare(
+                `INSERT INTO clients (client_code, type, name, contact_person, email, phone, tax_id, billing_address, payment_terms, notes, created_at)
+                 VALUES (?, 'Individual', ?, ?, ?, ?, '', 'Created from System User setup', 'Net 15', '', ?)`,
+              )
+              .run(clientCode, name, name, email, phone || 'Pending', now);
+            resolvedClientId = Number(insClient.lastInsertRowid);
+            db.prepare(
+              `INSERT INTO sites (client_id, name, branch_code, address, city, site_contact, site_phone, access_notes, created_at)
+               VALUES (?, 'Primary Site', 'MAIN', 'Pending verification', 'Nairobi', ?, ?, '', ?)`,
+            ).run(resolvedClientId, name, phone || '', now);
+          }
         }
+
+        const ins = db
+          .prepare(
+            `INSERT INTO users (name, email, password_hash, role, phone, specialty, avatar_url, client_id, auth_provider, firebase_uid, active, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 1, ?)`,
+          )
+          .run(
+            name,
+            email,
+            passwordHash,
+            role,
+            phone,
+            specialty || (role === 'Client' ? 'Client Portal User' : `${role} Staff`),
+            resolvedClientId,
+            authMode,
+            now,
+          );
+
+        return db
+          .prepare(
+            `SELECT u.id, u.name, u.email, u.role, u.phone, u.specialty, u.avatar_url, u.client_id,
+                    c.name as client_name, u.auth_provider, u.firebase_uid, u.active, u.created_at
+             FROM users u LEFT JOIN clients c ON c.id = u.client_id
+             WHERE u.id = ?`,
+          )
+          .get(Number(ins.lastInsertRowid)) as unknown as UserAccount;
+      });
+
+      broadcastEvent('users:updated', { userId: createdUser.id });
+      res.status(201).json({ item: createdUser });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to create system user.';
+      if (msg.includes('UNIQUE constraint failed')) {
+        res.status(409).json({ error: `A conflicting user or client record already exists (${email}).` });
+        return;
       }
-
-      const ins = db
-        .prepare(
-          `INSERT INTO users (name, email, password_hash, role, phone, specialty, avatar_url, client_id, auth_provider, firebase_uid, active, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 1, ?)`,
-        )
-        .run(
-          name,
-          email,
-          passwordHash,
-          role,
-          phone,
-          specialty || (role === 'Client' ? 'Client Portal User' : `${role} Staff`),
-          resolvedClientId,
-          authMode,
-          now,
-        );
-
-      return db
-        .prepare(
-          `SELECT u.id, u.name, u.email, u.role, u.phone, u.specialty, u.avatar_url, u.client_id,
-                  c.name as client_name, u.auth_provider, u.firebase_uid, u.active, u.created_at
-           FROM users u LEFT JOIN clients c ON c.id = u.client_id
-           WHERE u.id = ?`,
-        )
-        .get(Number(ins.lastInsertRowid)) as unknown as UserAccount;
-    });
-
-    broadcastEvent('users:updated', { userId: createdUser.id });
-    res.status(201).json({ item: createdUser });
+      console.error('Error creating system user:', err);
+      res.status(500).json({ error: msg });
+    }
   });
 
   router.patch('/users/:id', requireRoles('Admin'), (req: AuthenticatedRequest, res) => {
@@ -975,6 +1031,7 @@ export function createApiRouter(): Router {
     const settings = getAppSettings();
     const fb = getFirebaseRuntimeStatus();
     const inbound = getInboundEmailConfigStatus();
+    const paystack = getPaystackConfigStatus();
     res.json({
       settings,
       status: {
@@ -984,6 +1041,9 @@ export function createApiRouter(): Router {
         resend_api_configured: inbound.resend_api_configured,
         resend_webhook_configured: inbound.resend_webhook_configured,
         resend_webhook_url: inbound.resend_webhook_url,
+        paystack_configured: paystack.configured,
+        paystack_mode: paystack.mode,
+        paystack_webhook_url: paystack.webhook_url,
       },
     });
   });
@@ -992,6 +1052,7 @@ export function createApiRouter(): Router {
     const updated = updateAppSettings(req.body || {});
     const fb = getFirebaseRuntimeStatus();
     const inbound = getInboundEmailConfigStatus();
+    const paystack = getPaystackConfigStatus();
     broadcastEvent('settings:updated', { updated_at: updated.updated_at });
     res.json({
       settings: updated,
@@ -1002,6 +1063,9 @@ export function createApiRouter(): Router {
         resend_api_configured: inbound.resend_api_configured,
         resend_webhook_configured: inbound.resend_webhook_configured,
         resend_webhook_url: inbound.resend_webhook_url,
+        paystack_configured: paystack.configured,
+        paystack_mode: paystack.mode,
+        paystack_webhook_url: paystack.webhook_url,
       },
     });
   });
@@ -1751,34 +1815,54 @@ export function createApiRouter(): Router {
   router.post('/clients', requireRoles('Admin', 'Dispatcher'), (req: AuthenticatedRequest, res) => {
     const { type, name, contact_person, email, phone, tax_id, billing_address, payment_terms, notes } =
       req.body || {};
-    if (!name || !contact_person || !email || !phone) {
+    const cleanName = String(name || '').trim();
+    const cleanContact = String(contact_person || '').trim();
+    const cleanEmail = String(email || '').trim();
+    const cleanPhone = String(phone || '').trim();
+
+    if (!cleanName || !cleanContact || !cleanEmail || !cleanPhone) {
       res.status(400).json({ error: 'Name, contact person, email, and phone are required.' });
       return;
     }
-    const count = (db.prepare('SELECT COUNT(*) as cnt FROM clients').get() as { cnt: number }).cnt;
-    const clientCode = `CL-${1001 + count}`;
+
     const now = new Date().toISOString();
-    const result = db
-      .prepare(
-        `INSERT INTO clients (client_code, type, name, contact_person, email, phone, tax_id, billing_address, payment_terms, notes, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        clientCode,
-        type === 'Individual' ? 'Individual' : 'Corporate',
-        String(name).trim(),
-        String(contact_person).trim(),
-        String(email).trim(),
-        String(phone).trim(),
-        String(tax_id || '').trim(),
-        String(billing_address || '').trim(),
-        String(payment_terms || 'Net 15').trim(),
-        String(notes || '').trim(),
-        now,
-      );
-    const created = db.prepare('SELECT * FROM clients WHERE id = ?').get(Number(result.lastInsertRowid));
-    broadcastEvent('client:updated', { clientId: Number(result.lastInsertRowid) });
-    res.status(201).json({ item: created });
+    try {
+      const created = runInTransaction(() => {
+        const clientCode = getNextSequentialCode('clients', 'client_code', 'CL-', 1001);
+        const result = db
+          .prepare(
+            `INSERT INTO clients (client_code, type, name, contact_person, email, phone, tax_id, billing_address, payment_terms, notes, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            clientCode,
+            type === 'Individual' ? 'Individual' : 'Corporate',
+            cleanName,
+            cleanContact,
+            cleanEmail,
+            cleanPhone,
+            String(tax_id || '').trim(),
+            String(billing_address || '').trim(),
+            String(payment_terms || 'Net 15').trim() || 'Net 15',
+            String(notes || '').trim(),
+            now,
+          );
+        return db.prepare('SELECT * FROM clients WHERE id = ?').get(Number(result.lastInsertRowid)) as Record<
+          string,
+          unknown
+        >;
+      });
+      broadcastEvent('client:updated', { clientId: Number(created.id) });
+      res.status(201).json({ item: created });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to create client.';
+      if (msg.includes('UNIQUE constraint failed')) {
+        res.status(409).json({ error: 'A client with that code already exists. Please retry.' });
+        return;
+      }
+      console.error('Error creating client:', err);
+      res.status(500).json({ error: msg });
+    }
   });
 
   router.patch('/clients/:id', requireRoles('Admin', 'Dispatcher'), (req, res) => {
@@ -2028,8 +2112,7 @@ export function createApiRouter(): Router {
       res.status(400).json({ error: 'Client, title, start date, and end date are required.' });
       return;
     }
-    const cnt = (db.prepare('SELECT COUNT(*) as cnt FROM amc_contracts').get() as { cnt: number }).cnt;
-    const contractNumber = `AMC-2026-${String(cnt + 1).padStart(3, '0')}`;
+    const contractNumber = getNextSequentialCode('amc_contracts', 'contract_number', 'AMC-2026-', 1, 3);
     const now = new Date().toISOString();
     const resIns = db
       .prepare(
@@ -2296,10 +2379,8 @@ export function createApiRouter(): Router {
       const now = new Date().toISOString();
 
       runInTransaction(() => {
-        let idx = (db.prepare('SELECT COUNT(*) as cnt FROM restock_drafts').get() as { cnt: number }).cnt;
         for (const [supplier, supItems] of bySupplier.entries()) {
-          idx++;
-          const draftNumber = `PO-DRAFT-${String(100 + idx)}`;
+          const draftNumber = getNextSequentialCode('restock_drafts', 'draft_number', 'PO-DRAFT-', 101);
           const lineItems = supItems.map((it) => {
             const targetQty = Math.max(it.reorder_level * 2 - (it.qty_on_hand - it.qty_reserved), 2);
             return {
@@ -2443,8 +2524,7 @@ export function createApiRouter(): Router {
     const now = new Date().toISOString();
 
     const created = runInTransaction(() => {
-      const cnt = (db.prepare('SELECT COUNT(*) as cnt FROM quotes').get() as { cnt: number }).cnt;
-      const quoteNumber = `QT-2026-${101 + cnt}`;
+      const quoteNumber = getNextSequentialCode('quotes', 'quote_number', 'QT-2026-', 101);
       const ins = db
         .prepare(
           `INSERT INTO quotes (quote_number, client_id, site_id, title, status, discount_amount, tax_rate, subtotal, tax_amount, total_amount, payment_terms, valid_until, notes, converted_invoice_id, created_by, created_at)
@@ -2542,8 +2622,7 @@ export function createApiRouter(): Router {
             .prepare('SELECT * FROM quote_items WHERE quote_id = ? ORDER BY id ASC')
             .all(id) as unknown as CommercialLineItem[];
 
-          const cnt = (db.prepare('SELECT COUNT(*) as cnt FROM invoices').get() as { cnt: number }).cnt;
-          const invoiceNumber = `INV-2026-${201 + cnt}`;
+          const invoiceNumber = getNextSequentialCode('invoices', 'invoice_number', 'INV-2026-', 201);
           const now = new Date().toISOString();
           const dueDate = new Date(Date.now() + 15 * 86_400_000).toISOString().slice(0, 10);
 
@@ -2658,8 +2737,7 @@ export function createApiRouter(): Router {
     const now = new Date().toISOString();
 
     const created = runInTransaction(() => {
-      const cnt = (db.prepare('SELECT COUNT(*) as cnt FROM invoices').get() as { cnt: number }).cnt;
-      const invoiceNumber = `INV-2026-${201 + cnt}`;
+      const invoiceNumber = getNextSequentialCode('invoices', 'invoice_number', 'INV-2026-', 201);
       const ins = db
         .prepare(
           `INSERT INTO invoices (invoice_number, quote_id, ticket_id, client_id, site_id, title, status, discount_amount, tax_rate, subtotal, tax_amount, total_amount, amount_paid, balance_due, payment_terms, due_date, notes, created_by, created_at)
@@ -2772,6 +2850,120 @@ export function createApiRouter(): Router {
       res.json({ session });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to initiate' });
+    }
+  });
+
+  router.get('/payments/paystack/status', (_req, res) => {
+    res.json({ status: getPaystackConfigStatus() });
+  });
+
+  router.get('/payments/paystack/transactions', (req: AuthenticatedRequest, res) => {
+    const clientIdFilter = req.user!.role === 'Client' ? req.user!.client_id : null;
+    res.json({ items: listPaystackTransactions(clientIdFilter) });
+  });
+
+  router.post('/payments/paystack/initialize', async (req: AuthenticatedRequest, res) => {
+    const invoiceId = Number(req.body?.invoice_id);
+    const amount = req.body?.amount !== undefined ? Number(req.body.amount) : undefined;
+    const channel = String(req.body?.channel || 'All Channels');
+    const email = req.body?.email ? String(req.body.email).trim() : undefined;
+    const callbackUrl = req.body?.callback_url ? String(req.body.callback_url).trim() : undefined;
+
+    const inv = db.prepare('SELECT client_id FROM invoices WHERE id = ?').get(invoiceId) as
+      | { client_id: number }
+      | undefined;
+    if (!inv) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    if (req.user!.role === 'Client' && req.user!.client_id !== inv.client_id) {
+      res.status(403).json({ error: 'Cannot initiate Paystack payment for another client.' });
+      return;
+    }
+    if (req.user!.role === 'Technician') {
+      res.status(403).json({ error: 'Technicians cannot initiate invoice payments.' });
+      return;
+    }
+
+    try {
+      const transaction = await initializePaystackTransaction({
+        invoiceId,
+        amount,
+        channel,
+        email,
+        callbackUrl,
+        initiatedBy: req.user!.name,
+      });
+      res.status(201).json({ transaction });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to initialize Paystack checkout.',
+      });
+    }
+  });
+
+  router.post('/payments/paystack/charge-mpesa', async (req: AuthenticatedRequest, res) => {
+    const invoiceId = Number(req.body?.invoice_id);
+    const amount = req.body?.amount !== undefined ? Number(req.body.amount) : undefined;
+    const phone = String(req.body?.phone || '').trim();
+    const email = req.body?.email ? String(req.body.email).trim() : undefined;
+
+    const inv = db.prepare('SELECT client_id FROM invoices WHERE id = ?').get(invoiceId) as
+      | { client_id: number }
+      | undefined;
+    if (!inv) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    if (req.user!.role === 'Client' && req.user!.client_id !== inv.client_id) {
+      res.status(403).json({ error: 'Cannot initiate M-Pesa payment for another client.' });
+      return;
+    }
+    if (req.user!.role === 'Technician') {
+      res.status(403).json({ error: 'Technicians cannot initiate invoice payments.' });
+      return;
+    }
+
+    try {
+      const charge = await chargePaystackMpesa({
+        invoiceId,
+        amount,
+        phone,
+        email,
+        initiatedBy: req.user!.name,
+      });
+      res.status(201).json({ charge });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to send M-Pesa STK prompt.',
+      });
+    }
+  });
+
+  router.post('/payments/paystack/verify', async (req: AuthenticatedRequest, res) => {
+    const reference = String(req.body?.reference || '').trim();
+    if (!reference) {
+      res.status(400).json({ error: 'Paystack transaction reference is required.' });
+      return;
+    }
+
+    if (req.user!.role === 'Client') {
+      const txRow = db
+        .prepare('SELECT client_id FROM payment_transactions WHERE reference = ? LIMIT 1')
+        .get(reference) as { client_id: number } | undefined;
+      if (txRow && txRow.client_id !== req.user!.client_id) {
+        res.status(403).json({ error: 'Access denied to this Paystack transaction.' });
+        return;
+      }
+    }
+
+    try {
+      const outcome = await verifyAndSettlePaystackTransaction(reference, req.user!.name);
+      res.json(outcome);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to verify Paystack transaction.',
+      });
     }
   });
 
@@ -3047,8 +3239,7 @@ export function createApiRouter(): Router {
 
       let jobcardNumber: string | null = null;
       if (create_jobcard || techId) {
-        const jcCnt = (db.prepare('SELECT COUNT(*) as cnt FROM jobcards').get() as { cnt: number }).cnt;
-        jobcardNumber = `JC-2026-${String(jcCnt + 1).padStart(3, '0')}`;
+        jobcardNumber = getNextSequentialCode('jobcards', 'jobcard_number', 'JC-2026-', 1, 3);
         const startIso = scheduled_start
           ? new Date(String(scheduled_start)).toISOString()
           : new Date(Date.now() + 30 * 60_000).toISOString();
@@ -3458,8 +3649,7 @@ export function createApiRouter(): Router {
             `UPDATE jobcards SET technician_id = ?, cutoff_at = ?, status = ?, updated_at = ? WHERE id = ?`,
           ).run(nextTechId, nextCutoff, jcStatus, now, jc.id);
         } else if (nextTechId) {
-          const jcCnt = (db.prepare('SELECT COUNT(*) as cnt FROM jobcards').get() as { cnt: number }).cnt;
-          const jcNum = `JC-2026-${String(jcCnt + 1).padStart(3, '0')}`;
+          const jcNum = getNextSequentialCode('jobcards', 'jobcard_number', 'JC-2026-', 1, 3);
           db.prepare(
             `INSERT INTO jobcards (jobcard_number, ticket_id, technician_id, scheduled_start, scheduled_end, cutoff_at, status, checklist_json, photos_json, hours_logged, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, 'Scheduled', ?, '[]', 0, ?, ?)`,
@@ -4286,8 +4476,7 @@ export function createApiRouter(): Router {
     const defaultEnd = new Date(Date.now() + 21 * 86_400_000).toISOString().slice(0, 10);
 
     const created = runInTransaction(() => {
-      const cnt = (db.prepare('SELECT COUNT(*) as cnt FROM projects').get() as { cnt: number }).cnt;
-      const projectCode = `PRJ-2026-${String(cnt + 1).padStart(3, '0')}`;
+      const projectCode = getNextSequentialCode('projects', 'project_code', 'PRJ-2026-', 1, 3);
       const ins = db
         .prepare(
           `INSERT INTO projects (project_code, client_id, site_id, quote_id, invoice_id, project_manager_id, title, description, category, status, start_date, target_end_date, budget_amount, contract_value, notes, created_by, created_at, updated_at)
@@ -4939,9 +5128,7 @@ export function createApiRouter(): Router {
           const taxRate = Number(settings.default_tax_rate ?? 16);
           const now = new Date().toISOString();
           const dueDate = new Date(Date.now() + 15 * 86_400_000).toISOString().slice(0, 10);
-          const cnt = (db.prepare('SELECT COUNT(*) as cnt FROM invoices').get() as { cnt: number })
-            .cnt;
-          const invoiceNumber = `INV-2026-${201 + cnt}`;
+          const invoiceNumber = getNextSequentialCode('invoices', 'invoice_number', 'INV-2026-', 201);
 
           const items: Array<{
             stock_item_id: number | null;

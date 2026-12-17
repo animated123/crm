@@ -39,12 +39,16 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+  }
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
   const res = await fetch(resolveApiUrl(path), {
     ...init,
+    credentials: init.credentials ?? 'include',
     headers,
   });
 
@@ -68,7 +72,8 @@ export async function downloadAuthenticatedFile(url: string, filename: string): 
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
-  const res = await fetch(resolveApiUrl(url), { headers });
+  headers.set('X-Requested-With', 'XMLHttpRequest');
+  const res = await fetch(resolveApiUrl(url), { headers, credentials: 'include' });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error(data.error || `Download failed (${res.status})`);
@@ -146,6 +151,45 @@ export async function setupInitialAdmin(payload: {
   });
   setAuthToken(result.token);
   return result;
+}
+
+export async function restoreSession(): Promise<{ user: UserAccount; token: string } | null> {
+  try {
+    const res = await fetch(resolveApiUrl('/auth/me'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(memoryToken ? { Authorization: `Bearer ${memoryToken}` } : {}),
+      },
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const data = (await res.json()) as { user?: UserAccount; token?: string };
+    if (!data.user || !data.token) {
+      return null;
+    }
+    setAuthToken(data.token);
+    return { user: data.user, token: data.token };
+  } catch {
+    return null;
+  }
+}
+
+export async function logoutSession(): Promise<void> {
+  setAuthToken(null);
+  try {
+    await fetch(resolveApiUrl('/auth/logout'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+    });
+  } catch {
+    // Best-effort cookie clear
+  }
 }
 
 export async function resetWorkspaceData(payload: {

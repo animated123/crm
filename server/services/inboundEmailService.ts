@@ -4,7 +4,7 @@ import path from 'node:path';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { Resend } from 'resend';
-import { db, runInTransaction } from '../db.ts';
+import { db, getNextSequentialCode, runInTransaction } from '../db.ts';
 import { broadcastEvent } from '../realtime.ts';
 import { getAppSettings } from './settingsService.ts';
 import {
@@ -846,8 +846,7 @@ export async function processInboundEmail(
       clientName = client.name;
       contactName = client.contact_person || fromName;
     } else {
-      const clientCnt = (db.prepare('SELECT COUNT(*) as cnt FROM clients').get() as { cnt: number }).cnt;
-      const clientCode = `CL-${1001 + clientCnt}`;
+      const clientCode = getNextSequentialCode('clients', 'client_code', 'CL-', 1001);
       const leadDisplayName = fromName ? `Unassigned / ${fromName}` : `Unassigned / ${fromEmail}`;
       const insClient = db
         .prepare(

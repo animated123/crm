@@ -42,6 +42,40 @@ export interface SettingsRuntimeStatus {
   resend_api_configured: boolean;
   resend_webhook_configured: boolean;
   resend_webhook_url: string;
+  paystack_configured: boolean;
+  paystack_mode: 'live' | 'test' | 'unconfigured';
+  paystack_webhook_url: string;
+}
+
+export interface PaystackConfigStatus {
+  configured: boolean;
+  mode: 'live' | 'test' | 'unconfigured';
+  currency: 'USD' | 'KES' | 'EUR' | 'GBP';
+  webhook_url: string;
+  supported_channels: Array<'card' | 'mobile_money' | 'bank' | 'bank_transfer'>;
+}
+
+export interface PaystackTransactionRecord {
+  id: number;
+  reference: string;
+  provider: string;
+  invoice_id: number;
+  invoice_number?: string;
+  client_id: number;
+  client_name?: string;
+  amount: number;
+  currency: string;
+  channel: string;
+  customer_email: string;
+  access_code: string;
+  authorization_url: string;
+  status: 'Pending' | 'Success' | 'Failed' | 'Abandoned';
+  gateway_response: string;
+  paid_at: string | null;
+  payment_id: number | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export type EmailTemplateKey =

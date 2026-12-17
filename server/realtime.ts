@@ -73,6 +73,10 @@ export function broadcastEvent(
       }
     }
 
-    client.ws.send(message);
+    try {
+      client.ws.send(message);
+    } catch {
+      connectedClients.delete(client);
+    }
   }
 }

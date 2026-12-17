@@ -17,6 +17,7 @@ export const db = new DatabaseSync(DB_PATH);
 
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
+db.exec('PRAGMA busy_timeout = 5000;');
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -44,6 +45,55 @@ export function runInTransaction<T>(fn: () => T): T {
     db.exec('ROLLBACK;');
     throw err;
   }
+}
+
+const SEQUENTIAL_CODE_ALLOWLIST: Record<string, ReadonlySet<string>> = {
+  clients: new Set(['client_code']),
+  amc_contracts: new Set(['contract_number']),
+  restock_drafts: new Set(['draft_number']),
+  quotes: new Set(['quote_number']),
+  invoices: new Set(['invoice_number']),
+  jobcards: new Set(['jobcard_number']),
+  projects: new Set(['project_code']),
+  payments: new Set(['receipt_number']),
+  tickets: new Set(['ticket_code', 'ticket_number']),
+  email_campaigns: new Set(['campaign_code']),
+};
+
+export function getNextSequentialCode(
+  table: string,
+  column: string,
+  prefix: string,
+  startNumber: number,
+  padLength = 0,
+): string {
+  const allowedCols = SEQUENTIAL_CODE_ALLOWLIST[table];
+  if (!allowedCols || !allowedCols.has(column)) {
+    throw new Error(`Invalid sequential code target: ${table}.${column}`);
+  }
+
+  const rows = db
+    .prepare(`SELECT ${column} as code FROM ${table} WHERE ${column} LIKE ?`)
+    .all(`${prefix}%`) as Array<{ code: string | null }>;
+
+  let maxNum = startNumber - 1;
+  const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`^${escapedPrefix}(\\d+)$`, 'i');
+
+  for (const row of rows) {
+    if (!row.code) continue;
+    const match = String(row.code).match(pattern);
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > maxNum) {
+        maxNum = n;
+      }
+    }
+  }
+
+  const nextNum = maxNum + 1;
+  const suffix = padLength > 0 ? String(nextNum).padStart(padLength, '0') : String(nextNum);
+  return `${prefix}${suffix}`;
 }
 
 export const AUTO_ADMIN_EMAILS = ['ngugimaina4@gmail.com'] as const;
@@ -301,6 +351,27 @@ export function initDatabase(): void {
       notes TEXT NOT NULL DEFAULT '',
       recorded_by TEXT NOT NULL,
       created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS payment_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reference TEXT NOT NULL UNIQUE,
+      provider TEXT NOT NULL DEFAULT 'paystack',
+      invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+      client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+      amount REAL NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'KES',
+      channel TEXT NOT NULL DEFAULT 'All',
+      customer_email TEXT NOT NULL,
+      access_code TEXT NOT NULL DEFAULT '',
+      authorization_url TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'Pending',
+      gateway_response TEXT NOT NULL DEFAULT '',
+      paid_at TEXT,
+      payment_id INTEGER REFERENCES payments(id) ON DELETE SET NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS tickets (
@@ -595,6 +666,7 @@ export function resetOperationalData(options: { removeNonAdminUsers?: boolean; r
       'jobcard_parts',
       'jobcards',
       'tickets',
+      'payment_transactions',
       'payments',
       'invoice_items',
       'invoices',
