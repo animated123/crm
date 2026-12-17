@@ -38,9 +38,11 @@ export interface EmailDispatchInput {
   clientId?: number | null;
   recipientEmail: string;
   recipientName: string;
+  cc?: string | string[] | null;
   eventType: string;
   subject: string;
   bodyText: string;
+  html?: string;
   replyTo?: string;
   messageId?: string;
   inReplyTo?: string;
@@ -93,6 +95,17 @@ export async function dispatchTicketNotification(
     headers['References'] = input.references.join(' ');
   }
 
+  const ccList = Array.from(
+    new Set(
+      (Array.isArray(input.cc) ? input.cc : input.cc ? [input.cc] : [])
+        .map((e) => String(e || '').trim().toLowerCase())
+        .filter(
+          (e) =>
+            e.includes('@') && e !== String(input.recipientEmail || '').trim().toLowerCase(),
+        ),
+    ),
+  );
+
   try {
     if (resendKey) {
       provider = 'Resend SDK';
@@ -100,9 +113,11 @@ export async function dispatchTicketNotification(
       const { data, error } = await resend.emails.send({
         from: fromAddress,
         to: [input.recipientEmail],
+        ...(ccList.length > 0 ? { cc: ccList } : {}),
         replyTo: effectiveReplyTo,
         subject: input.subject,
         text: input.bodyText,
+        ...(input.html ? { html: input.html } : {}),
         headers,
       });
       if (error) {
@@ -123,9 +138,11 @@ export async function dispatchTicketNotification(
       await transporter.sendMail({
         from: fromAddress,
         to: input.recipientEmail,
+        ...(ccList.length > 0 ? { cc: ccList } : {}),
         replyTo: effectiveReplyTo,
         subject: input.subject,
         text: input.bodyText,
+        ...(input.html ? { html: input.html } : {}),
         messageId: effectiveMessageId,
         inReplyTo: input.inReplyTo,
         references: input.references,
@@ -211,9 +228,10 @@ function loadTicketThreadIds(ticketId: number, fallbackExternalId: string | null
 export async function checkSlaCutoffsAndNotify(): Promise<void> {
   const activeTickets = db
     .prepare(
-      `SELECT t.*, c.email as client_email, c.contact_person as client_contact, c.name as client_name
+      `SELECT t.*, c.name as client_name, u.name as tech_name, u.email as tech_email
        FROM tickets t
        JOIN clients c ON c.id = t.client_id
+       LEFT JOIN users u ON u.id = t.assigned_tech_id AND u.active = 1
        WHERE t.status NOT IN ('Completed', 'Closed')`,
     )
     .all() as Array<{
@@ -226,9 +244,9 @@ export async function checkSlaCutoffsAndNotify(): Promise<void> {
     sla_cutoff_at: string;
     sla_warning_sent: number;
     sla_breach_sent: number;
-    client_email: string;
-    client_contact: string;
     client_name: string;
+    tech_name: string | null;
+    tech_email: string | null;
   }>;
 
   const nowMs = Date.now();
@@ -242,11 +260,6 @@ export async function checkSlaCutoffsAndNotify(): Promise<void> {
     const replyToAddr = buildTicketReplyTo(codeLabel);
 
     if (diffMinutes < 0 && t.sla_breach_sent === 0) {
-      const thread = loadTicketThreadIds(t.id, t.external_message_id);
-      const breachMsgId = `<sla-breach-${t.id}-${Date.now()}@${receivingDomain}>`;
-      const subject = `[${codeLabel}] [OVERDUE] SLA Cutoff Passed — ${t.title}`;
-      const bodyText = `Ticket ${codeLabel} (${t.title}) for ${t.client_name} has exceeded its SLA cutoff deadline (${t.sla_cutoff_at}). Operations dispatch has escalated this jobcard. Reply directly to ${replyToAddr} to add updates.`;
-
       db.prepare('UPDATE tickets SET sla_breach_sent = 1, updated_at = ? WHERE id = ?').run(
         nowIso,
         t.id,
@@ -256,46 +269,32 @@ export async function checkSlaCutoffsAndNotify(): Promise<void> {
          VALUES (?, 'Codexict CRM SLA Monitor', 'System', 'SLA_CUTOFF_BREACH', ?, ?)`,
       ).run(
         t.id,
-        `SLA cutoff deadline (${t.sla_cutoff_at}) breached. Automated escalation alert triggered.`,
+        `SLA cutoff deadline (${t.sla_cutoff_at}) breached. Internal escalation logged.`,
         nowIso,
       );
 
-      await dispatchTicketNotification({
-        ticketId: t.id,
-        ticketCode: codeLabel,
-        clientId: t.client_id,
-        recipientEmail: t.client_email,
-        recipientName: t.client_contact || t.client_name,
-        eventType: 'SLA_CUTOFF_BREACH',
-        subject,
-        bodyText,
-        replyTo: replyToAddr,
-        messageId: breachMsgId,
-        inReplyTo: thread.inReplyTo,
-        references: thread.references,
-      });
-
-      db.prepare(
-        `INSERT INTO ticket_messages (ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
-         VALUES (?, 'outbound', 0, ?, 'Codexict CRM SLA Monitor', ?, ?, ?, ?, ?, '[]', ?)`,
-      ).run(
-        t.id,
-        replyToAddr,
-        subject,
-        bodyText,
-        bodyText,
-        breachMsgId,
-        thread.inReplyTo || '',
-        nowIso,
-      );
+      // Notify assigned technician internally (never email client on SLA state changes)
+      if (t.tech_email) {
+        const thread = loadTicketThreadIds(t.id, t.external_message_id);
+        const breachMsgId = `<sla-breach-${t.id}-${Date.now()}@${receivingDomain}>`;
+        await dispatchTicketNotification({
+          ticketId: t.id,
+          ticketCode: codeLabel,
+          clientId: t.client_id,
+          recipientEmail: t.tech_email,
+          recipientName: t.tech_name || 'Assigned Engineer',
+          eventType: 'SLA_CUTOFF_BREACH',
+          subject: `[${codeLabel}] [OVERDUE] Internal SLA Breach Alert — ${t.title}`,
+          bodyText: `Internal SLA alert: Ticket ${codeLabel} (${t.title}) for ${t.client_name} exceeded its SLA cutoff deadline (${t.sla_cutoff_at}).`,
+          replyTo: replyToAddr,
+          messageId: breachMsgId,
+          inReplyTo: thread.inReplyTo,
+          references: thread.references,
+        });
+      }
 
       broadcastEvent('ticket:updated', { ticketId: t.id, reason: 'sla_breach' }, t.client_id);
     } else if (diffMinutes >= 0 && diffMinutes <= 60 && t.sla_warning_sent === 0) {
-      const thread = loadTicketThreadIds(t.id, t.external_message_id);
-      const warnMsgId = `<sla-warn-${t.id}-${Date.now()}@${receivingDomain}>`;
-      const subject = `[${codeLabel}] [SLA WARNING] Cutoff in ${Math.max(1, Math.round(diffMinutes))} mins — ${t.title}`;
-      const bodyText = `Heads up: Ticket ${codeLabel} (${t.title}) is within 60 minutes of its SLA cutoff (${t.sla_cutoff_at}). Reply directly to ${replyToAddr} if additional coordination is needed.`;
-
       db.prepare('UPDATE tickets SET sla_warning_sent = 1, updated_at = ? WHERE id = ?').run(
         nowIso,
         t.id,
@@ -305,38 +304,28 @@ export async function checkSlaCutoffsAndNotify(): Promise<void> {
          VALUES (?, 'Codexict CRM SLA Monitor', 'System', 'SLA_CUTOFF_WARNING', ?, ?)`,
       ).run(
         t.id,
-        `Approaching SLA cutoff (${Math.round(diffMinutes)} mins remaining). Warning email queued.`,
+        `Approaching SLA cutoff (${Math.round(diffMinutes)} mins remaining).`,
         nowIso,
       );
 
-      await dispatchTicketNotification({
-        ticketId: t.id,
-        ticketCode: codeLabel,
-        clientId: t.client_id,
-        recipientEmail: t.client_email,
-        recipientName: t.client_contact || t.client_name,
-        eventType: 'SLA_CUTOFF_WARNING',
-        subject,
-        bodyText,
-        replyTo: replyToAddr,
-        messageId: warnMsgId,
-        inReplyTo: thread.inReplyTo,
-        references: thread.references,
-      });
-
-      db.prepare(
-        `INSERT INTO ticket_messages (ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
-         VALUES (?, 'outbound', 0, ?, 'Codexict CRM SLA Monitor', ?, ?, ?, ?, ?, '[]', ?)`,
-      ).run(
-        t.id,
-        replyToAddr,
-        subject,
-        bodyText,
-        bodyText,
-        warnMsgId,
-        thread.inReplyTo || '',
-        nowIso,
-      );
+      if (t.tech_email) {
+        const thread = loadTicketThreadIds(t.id, t.external_message_id);
+        const warnMsgId = `<sla-warn-${t.id}-${Date.now()}@${receivingDomain}>`;
+        await dispatchTicketNotification({
+          ticketId: t.id,
+          ticketCode: codeLabel,
+          clientId: t.client_id,
+          recipientEmail: t.tech_email,
+          recipientName: t.tech_name || 'Assigned Engineer',
+          eventType: 'SLA_CUTOFF_WARNING',
+          subject: `[${codeLabel}] [SLA WARNING] Internal Cutoff Alert (${Math.max(1, Math.round(diffMinutes))}m left) — ${t.title}`,
+          bodyText: `Internal SLA warning: Ticket ${codeLabel} (${t.title}) for ${t.client_name} is within 60 minutes of its SLA cutoff (${t.sla_cutoff_at}).`,
+          replyTo: replyToAddr,
+          messageId: warnMsgId,
+          inReplyTo: thread.inReplyTo,
+          references: thread.references,
+        });
+      }
 
       broadcastEvent('ticket:updated', { ticketId: t.id, reason: 'sla_warning' }, t.client_id);
     }

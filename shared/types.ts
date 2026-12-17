@@ -44,6 +44,22 @@ export interface SettingsRuntimeStatus {
   resend_webhook_url: string;
 }
 
+export type EmailTemplateKey =
+  | 'ticket_logged'
+  | 'ticket_assigned'
+  | 'ticket_closed'
+  | 'ticket_agent_reply';
+
+export interface EmailTemplateRecord {
+  template_key: EmailTemplateKey;
+  name: string;
+  description: string;
+  subject_template: string;
+  html_template: string;
+  updated_by: string;
+  updated_at: string;
+}
+
 export interface ClientRecord {
   id: number;
   client_code: string;

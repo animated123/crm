@@ -12,6 +12,10 @@ import {
   dispatchTicketNotification,
   getReceivingDomain,
 } from './emailService.ts';
+import {
+  formatReadableDate,
+  renderEmailTemplate,
+} from './emailTemplateService.ts';
 import type {
   InboundEmailConfigStatus,
   InboundEmailRecord,
@@ -964,6 +968,10 @@ export async function processInboundEmail(
       )
       .get(Number(insInbound.lastInsertRowid)) as unknown as InboundEmailRecord;
 
+    const siteRow = db.prepare('SELECT name FROM sites WHERE id = ?').get(site.id) as
+      | { name: string }
+      | undefined;
+
     return {
       inboundRecord,
       ticketId,
@@ -971,6 +979,7 @@ export async function processInboundEmail(
       clientId,
       clientName,
       contactName,
+      siteName: siteRow?.name || 'Primary Site',
     };
   });
 
@@ -978,8 +987,23 @@ export async function processInboundEmail(
   if (settings.auto_reply_enabled) {
     const ackMessageId = `<${created.ticketCode.toLowerCase()}-ack-${Date.now()}@${helpdeskDomain}>`;
     const replyToAddr = buildReplyToAddress(created.ticketCode);
-    const ackSubject = `Re: ${subject} [${created.ticketCode}]`;
-    const ackBody = `Hello ${created.contactName}, thank you for contacting ${helpdeskAddr}. Your ticket [${created.ticketCode}] has been logged automatically under ${created.clientName} (${priority} priority, SLA cutoff: ${cutoffIso}). Reply directly to this email (${replyToAddr}) to add updates to this thread.`;
+    const rendered = renderEmailTemplate('ticket_logged', {
+      ticket_code: created.ticketCode,
+      ticket_title: subject,
+      ticket_description: strippedText || `Submitted via email to ${helpdeskAddr}`,
+      ticket_status: 'New',
+      ticket_priority: priority,
+      ticket_category: category,
+      client_name: created.clientName,
+      contact_name: created.contactName,
+      site_name: created.siteName,
+      sla_cutoff: formatReadableDate(cutoffIso),
+      reply_to_email: replyToAddr,
+      support_email: helpdeskAddr,
+    });
+    const ackSubject = rendered.subject.includes(created.ticketCode)
+      ? rendered.subject
+      : `[${created.ticketCode}] ${rendered.subject}`;
 
     const sendResult = await dispatchTicketNotification({
       ticketId: created.ticketId,
@@ -989,7 +1013,8 @@ export async function processInboundEmail(
       recipientName: created.contactName,
       eventType: 'TICKET_CREATED',
       subject: ackSubject,
-      bodyText: ackBody,
+      bodyText: rendered.text,
+      html: rendered.html,
       replyTo: replyToAddr,
       messageId: ackMessageId,
       inReplyTo: messageId,
@@ -1004,8 +1029,8 @@ export async function processInboundEmail(
       created.ticketId,
       replyToAddr,
       ackSubject,
-      ackBody,
-      ackBody,
+      rendered.text,
+      rendered.text,
       sendResult.message_id_header || ackMessageId,
       messageId,
       new Date().toISOString(),

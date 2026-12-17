@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, HardDrive, MapPin, Plus, X } from 'lucide-react';
+import { Building2, HardDrive, MapPin, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { apiFetch, formatCurrency, formatDateOnly } from '../lib/api.ts';
 import type {
   AmcContractRecord,
@@ -42,6 +42,10 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
 
   // Modals
   const [clientModal, setClientModal] = useState(false);
+  const [editingClientId, setEditingClientId] = useState<number | null>(null);
+  const [deleteConfirmClient, setDeleteConfirmClient] = useState<ClientRecord | null>(null);
+  const [clientActionError, setClientActionError] = useState('');
+  const [savingClient, setSavingClient] = useState(false);
   const [siteModal, setSiteModal] = useState(false);
   const [assetModal, setAssetModal] = useState(false);
 
@@ -83,7 +87,12 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
   const canAddAsset = canEdit || user.role === 'Technician';
 
   useEffect(() => {
-    if (!selectedClientId && clients.length > 0) {
+    if (clients.length === 0) {
+      setSelectedClientId(null);
+      setProfile(null);
+      return;
+    }
+    if (!selectedClientId || !clients.some((c) => c.id === selectedClientId)) {
       setSelectedClientId(clients[0].id);
     }
   }, [clients, selectedClientId]);
@@ -107,13 +116,9 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
     }
   }
 
-  async function handleCreateClient(e: React.FormEvent) {
-    e.preventDefault();
-    const res = await apiFetch<{ item: ClientRecord }>('/clients', {
-      method: 'POST',
-      body: JSON.stringify(cForm),
-    });
-    setClientModal(false);
+  function openNewClientModal() {
+    setEditingClientId(null);
+    setClientActionError('');
     setCForm({
       type: 'Corporate',
       name: '',
@@ -125,8 +130,72 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
       payment_terms: 'Net 15',
       notes: '',
     });
-    await onRefreshAll();
-    setSelectedClientId(res.item.id);
+    setClientModal(true);
+  }
+
+  function openEditClientModal(client: ClientRecord) {
+    setEditingClientId(client.id);
+    setClientActionError('');
+    setCForm({
+      type: client.type,
+      name: client.name,
+      contact_person: client.contact_person,
+      email: client.email,
+      phone: client.phone,
+      tax_id: client.tax_id || '',
+      billing_address: client.billing_address || '',
+      payment_terms: client.payment_terms || 'Net 15',
+      notes: client.notes || '',
+    });
+    setClientModal(true);
+  }
+
+  async function handleSaveClient(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingClient(true);
+    setClientActionError('');
+    try {
+      if (editingClientId) {
+        await apiFetch<{ item: ClientRecord }>(`/clients/${editingClientId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(cForm),
+        });
+        setClientModal(false);
+        await onRefreshAll();
+        await loadClientProfile(editingClientId);
+      } else {
+        const res = await apiFetch<{ item: ClientRecord }>('/clients', {
+          method: 'POST',
+          body: JSON.stringify(cForm),
+        });
+        setClientModal(false);
+        await onRefreshAll();
+        setSelectedClientId(res.item.id);
+      }
+    } catch (err) {
+      setClientActionError(err instanceof Error ? err.message : 'Unable to save client.');
+    } finally {
+      setSavingClient(false);
+    }
+  }
+
+  async function handleConfirmDeleteClient() {
+    if (!deleteConfirmClient) return;
+    setSavingClient(true);
+    setClientActionError('');
+    const deletedId = deleteConfirmClient.id;
+    try {
+      await apiFetch(`/clients/${deletedId}`, { method: 'DELETE' });
+      setDeleteConfirmClient(null);
+      setProfile(null);
+      const remaining = clients.filter((c) => c.id !== deletedId);
+      setSelectedClientId(remaining[0]?.id ?? null);
+      await onRefreshAll();
+    } catch (err) {
+      setClientActionError(err instanceof Error ? err.message : 'Unable to delete client.');
+    } finally {
+      setSavingClient(false);
+    }
   }
 
   async function handleCreateSite(e: React.FormEvent) {
@@ -190,7 +259,7 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
           {canEdit && (
             <button
               type="button"
-              onClick={() => setClientModal(true)}
+              onClick={openNewClientModal}
               className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -259,14 +328,42 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
                     {profile.client.name}
                   </h2>
                   <p className="mt-1 text-xs text-slate-600">{profile.client.billing_address}</p>
+                  {profile.client.notes && (
+                    <p className="mt-1 text-[11px] text-slate-500">{profile.client.notes}</p>
+                  )}
                 </div>
-                <div className="text-right text-xs text-slate-600">
-                  <div className="font-medium text-slate-900">{profile.client.contact_person}</div>
-                  <div>{profile.client.email}</div>
-                  <div className="font-mono">{profile.client.phone}</div>
-                  {profile.client.tax_id && (
-                    <div className="mt-1 font-mono text-[11px] text-slate-500">
-                      Tax ID: {profile.client.tax_id}
+                <div className="flex flex-col items-end gap-2.5 text-right text-xs text-slate-600">
+                  <div>
+                    <div className="font-medium text-slate-900">{profile.client.contact_person}</div>
+                    <div>{profile.client.email}</div>
+                    <div className="font-mono">{profile.client.phone}</div>
+                    {profile.client.tax_id && (
+                      <div className="mt-1 font-mono text-[11px] text-slate-500">
+                        Tax ID: {profile.client.tax_id}
+                      </div>
+                    )}
+                  </div>
+                  {canEdit && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openEditClientModal(profile.client)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        Edit Client
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClientActionError('');
+                          setDeleteConfirmClient(profile.client);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-red-700 hover:bg-red-50 whitespace-nowrap"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Delete
+                      </button>
                     </div>
                   )}
                 </div>
@@ -478,17 +575,24 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
         )}
       </div>
 
-      {/* Add Client Modal */}
+      {/* Add / Edit Client Modal */}
       {clientModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
           <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white">
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-              <h3 className="font-display text-base font-semibold text-slate-900">Add New Client</h3>
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                {editingClientId ? 'Edit Client Account' : 'Add New Client'}
+              </h3>
               <button type="button" onClick={() => setClientModal(false)}>
                 <X className="h-4 w-4 text-slate-400" />
               </button>
             </div>
-            <form onSubmit={handleCreateClient} className="space-y-3 p-6 text-xs">
+            <form onSubmit={handleSaveClient} className="space-y-3 p-6 text-xs">
+              {clientActionError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">
+                  {clientActionError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">Client Type</label>
@@ -573,6 +677,15 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
                   className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 />
               </div>
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Notes</label>
+                <textarea
+                  rows={2}
+                  value={cForm.notes}
+                  onChange={(e) => setCForm({ ...cForm, notes: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -583,12 +696,60 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800"
+                  disabled={savingClient}
+                  className="rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800 disabled:opacity-50"
                 >
-                  Save Client
+                  {savingClient ? 'Saving...' : editingClientId ? 'Update Client' : 'Save Client'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Client Confirmation Modal */}
+      {deleteConfirmClient && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <h3 className="font-display text-base font-semibold text-slate-900">Delete Client</h3>
+              <button type="button" onClick={() => setDeleteConfirmClient(null)}>
+                <X className="h-4 w-4 text-slate-400" />
+              </button>
+            </div>
+            <div className="space-y-4 p-6 text-xs text-slate-600">
+              {clientActionError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">
+                  {clientActionError}
+                </div>
+              )}
+              <p>
+                Are you sure you want to permanently delete{' '}
+                <span className="font-semibold text-slate-900">{deleteConfirmClient.name}</span> (
+                <span className="font-mono">{deleteConfirmClient.client_code}</span>)?
+              </p>
+              <p className="text-slate-500">
+                All linked sites, registered assets, tickets, jobcards, quotes, invoices, and projects
+                for this client will also be removed.
+              </p>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirmClient(null)}
+                  className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={savingClient}
+                  onClick={() => void handleConfirmDeleteClient()}
+                  className="rounded-lg bg-red-600 px-4 py-2 font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {savingClient ? 'Deleting...' : 'Delete Client'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

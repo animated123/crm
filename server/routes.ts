@@ -20,6 +20,16 @@ import {
   dispatchTicketNotification,
 } from './services/emailService.ts';
 import {
+  EMAIL_TEMPLATE_KEYS,
+  EMAIL_TEMPLATE_PLACEHOLDERS,
+  formatReadableDate,
+  listEmailTemplates,
+  renderEmailTemplate,
+  renderTemplateStrings,
+  resetEmailTemplate,
+  updateEmailTemplate,
+} from './services/emailTemplateService.ts';
+import {
   getFirebaseRuntimeStatus,
   verifyFirebaseGoogleIdToken,
 } from './services/firebaseAuthService.ts';
@@ -43,6 +53,7 @@ import {
 } from './services/inboundEmailService.ts';
 import type {
   CommercialLineItem,
+  EmailTemplateKey,
   JobcardChecklistItem,
   JobcardPhotoItem,
   ProjectBudgetItemRecord,
@@ -1001,18 +1012,150 @@ export function createApiRouter(): Router {
     }
     const settings = getAppSettings();
     const replyToAddr = `support+TKT-TEST@${settings.resend_receiving_domain}`;
+    const rendered = renderEmailTemplate('ticket_logged', {
+      ticket_code: 'TKT-TEST',
+      ticket_title: `${settings.support_portal_title} Resend Email Verification`,
+      ticket_description: `This test confirms HTML outbound delivery from ${settings.resend_from_email} with Reply-To set to ${replyToAddr} for Resend inbound routing (${settings.helpdesk_email}).`,
+      ticket_status: 'New',
+      ticket_priority: 'Normal',
+      ticket_category: 'Support',
+      client_name: settings.company_name,
+      contact_name: req.user!.name,
+      site_name: 'Primary Operations',
+      sla_cutoff: formatReadableDate(new Date(Date.now() + 4 * 3600_000).toISOString()),
+      reply_to_email: replyToAddr,
+      support_email: settings.helpdesk_email,
+    });
     const result = await dispatchTicketNotification({
       ticketId: null,
       ticketCode: 'TKT-TEST',
       recipientEmail,
       recipientName: req.user!.name,
       eventType: 'RESEND_SETTINGS_TEST',
-      subject: `[TKT-TEST] ${settings.support_portal_title} Resend Email Verification`,
-      bodyText: `This test confirms outbound delivery from ${settings.resend_from_email} with Reply-To set to ${replyToAddr} for Resend inbound routing (${settings.helpdesk_email}).`,
+      subject: rendered.subject,
+      bodyText: rendered.text,
+      html: rendered.html,
       replyTo: replyToAddr,
     });
     res.json({ item: result });
   });
+
+  // ── Admin: HTML Email Templates ────────────────────────────────────────────
+  router.get('/email-templates', requireRoles('Admin'), (_req, res) => {
+    res.json({
+      items: listEmailTemplates(),
+      placeholders: EMAIL_TEMPLATE_PLACEHOLDERS,
+    });
+  });
+
+  router.patch('/email-templates/:key', requireRoles('Admin'), (req: AuthenticatedRequest, res) => {
+    const key = String(req.params.key || '') as EmailTemplateKey;
+    if (!EMAIL_TEMPLATE_KEYS.includes(key)) {
+      res.status(404).json({ error: 'Email template not found.' });
+      return;
+    }
+    const { subject_template, html_template } = req.body || {};
+    if (
+      (subject_template !== undefined && !String(subject_template).trim()) ||
+      (html_template !== undefined && !String(html_template).trim())
+    ) {
+      res.status(400).json({ error: 'Subject template and HTML body cannot be empty.' });
+      return;
+    }
+    const updated = updateEmailTemplate(
+      key,
+      {
+        subject_template:
+          subject_template !== undefined ? String(subject_template) : undefined,
+        html_template: html_template !== undefined ? String(html_template) : undefined,
+      },
+      req.user!.name,
+    );
+    res.json({ item: updated });
+  });
+
+  router.post('/email-templates/:key/reset', requireRoles('Admin'), (req: AuthenticatedRequest, res) => {
+    const key = String(req.params.key || '') as EmailTemplateKey;
+    if (!EMAIL_TEMPLATE_KEYS.includes(key)) {
+      res.status(404).json({ error: 'Email template not found.' });
+      return;
+    }
+    const resetItem = resetEmailTemplate(key, req.user!.name);
+    res.json({ item: resetItem });
+  });
+
+  router.post(
+    '/email-templates/:key/test',
+    requireRoles('Admin'),
+    async (req: AuthenticatedRequest, res) => {
+      const key = String(req.params.key || '') as EmailTemplateKey;
+      if (!EMAIL_TEMPLATE_KEYS.includes(key)) {
+        res.status(404).json({ error: 'Email template not found.' });
+        return;
+      }
+      const recipientEmail = String(req.body?.recipient_email || req.user!.email)
+        .trim()
+        .toLowerCase();
+      if (!recipientEmail || !recipientEmail.includes('@')) {
+        res.status(400).json({ error: 'Valid recipient email is required.' });
+        return;
+      }
+      const settings = getAppSettings();
+      const replyToAddr = `support+TKT-1042@${settings.resend_receiving_domain}`;
+      const sampleVars = {
+        ticket_code: 'TKT-1042',
+        ticket_title: 'Core Router Fiber Uplink Intermittency',
+        ticket_description:
+          'Primary WAN interface on Floor 2 Rack B is reporting CRC errors and packet loss.',
+        ticket_status:
+          key === 'ticket_closed' ? 'Closed' : key === 'ticket_assigned' ? 'Assigned' : 'New',
+        ticket_priority: 'High',
+        ticket_category: 'Support',
+        client_name: 'Commission for University Education',
+        contact_name: req.user!.name,
+        site_name: 'Red Hill Branch',
+        assigned_tech_name: 'Grace Wanjiku',
+        assigned_tech_email: req.user!.email,
+        sla_cutoff: formatReadableDate(new Date(Date.now() + 4 * 3600_000).toISOString()),
+        closed_at: formatReadableDate(new Date().toISOString()),
+        work_summary:
+          'Replaced degraded SFP transceiver on Core Switch Gi0/1 and verified zero packet loss over 30 minutes.',
+        hours_logged: 2.5,
+        reply_message:
+          'Our engineer is on-site testing the SFP module now and will share final diagnostics shortly.',
+        agent_name: req.user!.name,
+        reply_to_email: replyToAddr,
+        support_email: settings.helpdesk_email,
+      };
+
+      const customSubject =
+        typeof req.body?.subject_template === 'string' && req.body.subject_template.trim()
+          ? req.body.subject_template
+          : null;
+      const customHtml =
+        typeof req.body?.html_template === 'string' && req.body.html_template.trim()
+          ? req.body.html_template
+          : null;
+
+      const rendered =
+        customSubject && customHtml
+          ? renderTemplateStrings(customSubject, customHtml, sampleVars)
+          : renderEmailTemplate(key, sampleVars);
+
+      const result = await dispatchTicketNotification({
+        ticketId: null,
+        ticketCode: 'TKT-1042',
+        recipientEmail,
+        recipientName: req.user!.name,
+        eventType: `TEMPLATE_TEST_${key.toUpperCase()}`,
+        subject: rendered.subject,
+        bodyText: rendered.text,
+        html: rendered.html,
+        replyTo: replyToAddr,
+      });
+      res.json({ item: result });
+    },
+  );
 
   router.post('/settings/reset-data', requireRoles('Admin'), (req, res) => {
     const confirmText = String(req.body?.confirm || '').trim().toUpperCase();
@@ -1335,6 +1478,84 @@ export function createApiRouter(): Router {
     const created = db.prepare('SELECT * FROM clients WHERE id = ?').get(Number(result.lastInsertRowid));
     broadcastEvent('client:updated', { clientId: Number(result.lastInsertRowid) });
     res.status(201).json({ item: created });
+  });
+
+  router.patch('/clients/:id', requireRoles('Admin', 'Dispatcher'), (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM clients WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Client not found.' });
+      return;
+    }
+
+    const body = req.body || {};
+    const nextName =
+      body.name !== undefined ? String(body.name).trim() : String(existing.name);
+    const nextContact =
+      body.contact_person !== undefined
+        ? String(body.contact_person).trim()
+        : String(existing.contact_person);
+    const nextEmail =
+      body.email !== undefined ? String(body.email).trim() : String(existing.email);
+    const nextPhone =
+      body.phone !== undefined ? String(body.phone).trim() : String(existing.phone);
+
+    if (!nextName || !nextContact || !nextEmail || !nextPhone) {
+      res.status(400).json({ error: 'Name, contact person, email, and phone are required.' });
+      return;
+    }
+
+    const nextType =
+      body.type !== undefined
+        ? body.type === 'Individual'
+          ? 'Individual'
+          : 'Corporate'
+        : String(existing.type);
+
+    db.prepare(
+      `UPDATE clients
+       SET type = ?, name = ?, contact_person = ?, email = ?, phone = ?, tax_id = ?, billing_address = ?, payment_terms = ?, notes = ?
+       WHERE id = ?`,
+    ).run(
+      nextType,
+      nextName,
+      nextContact,
+      nextEmail,
+      nextPhone,
+      body.tax_id !== undefined ? String(body.tax_id).trim() : String(existing.tax_id || ''),
+      body.billing_address !== undefined
+        ? String(body.billing_address).trim()
+        : String(existing.billing_address || ''),
+      body.payment_terms !== undefined
+        ? String(body.payment_terms).trim() || 'Net 15'
+        : String(existing.payment_terms || 'Net 15'),
+      body.notes !== undefined ? String(body.notes).trim() : String(existing.notes || ''),
+      id,
+    );
+
+    const updated = db.prepare('SELECT * FROM clients WHERE id = ?').get(id);
+    broadcastEvent('client:updated', { clientId: id });
+    res.json({ item: updated });
+  });
+
+  router.delete('/clients/:id', requireRoles('Admin', 'Dispatcher'), (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT id FROM clients WHERE id = ?').get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Client not found.' });
+      return;
+    }
+
+    runInTransaction(() => {
+      db.prepare('UPDATE users SET client_id = NULL WHERE client_id = ?').run(id);
+      db.prepare('DELETE FROM clients WHERE id = ?').run(id);
+    });
+
+    broadcastEvent('client:updated', { clientId: id, deleted: true });
+    broadcastEvent('ticket:updated', { clientId: id, deleted: true });
+    res.json({ ok: true });
   });
 
   router.get('/sites', (req: AuthenticatedRequest, res) => {
@@ -2558,9 +2779,36 @@ export function createApiRouter(): Router {
     });
 
     const replyToAddr = buildReplyToAddress(created.ticketCode);
+    const siteRow = db.prepare('SELECT name FROM sites WHERE id = ?').get(Number(site_id)) as
+      | { name: string }
+      | undefined;
+    const assignedTech = techId
+      ? (db
+          .prepare('SELECT id, name, email FROM users WHERE id = ? AND active = 1')
+          .get(techId) as { id: number; name: string; email: string } | undefined)
+      : undefined;
+
+    const helpdeskAddr = getHelpdeskEmailAddress();
     const ackMsgId = `<${created.ticketCode.toLowerCase()}-notify-${Date.now()}@${helpdeskDomain}>`;
-    const ackSubject = `[${created.ticketCode}] ${created.jobcardNumber ? 'Jobcard Scheduled' : 'Ticket Logged'} — ${title}`;
-    const ackBody = `Ticket ${created.ticketCode} (${title}) has been logged for ${client.name}. SLA Cutoff Deadline: ${cutoffIso}.${created.jobcardNumber ? ` Linked Jobcard: ${created.jobcardNumber}.` : ''} Reply directly to ${replyToAddr} to update this thread.`;
+    const loggedRendered = renderEmailTemplate('ticket_logged', {
+      ticket_code: created.ticketCode,
+      ticket_title: String(title).trim(),
+      ticket_description: String(description || title).trim(),
+      ticket_status: initialStatus,
+      ticket_priority: effectivePriority,
+      ticket_category: String(category || 'Support'),
+      client_name: client.name,
+      contact_name: client.contact_person || client.name,
+      site_name: siteRow?.name || 'Primary Site',
+      assigned_tech_name: assignedTech?.name || 'Pending Dispatch',
+      assigned_tech_email: assignedTech?.email || helpdeskAddr,
+      sla_cutoff: formatReadableDate(cutoffIso),
+      reply_to_email: replyToAddr,
+      support_email: helpdeskAddr,
+    });
+    const ackSubject = loggedRendered.subject.includes(created.ticketCode)
+      ? loggedRendered.subject
+      : `[${created.ticketCode}] ${loggedRendered.subject}`;
 
     const ackSendResult = await dispatchTicketNotification({
       ticketId: created.ticketId,
@@ -2568,9 +2816,10 @@ export function createApiRouter(): Router {
       clientId: effectiveClientId,
       recipientEmail: requesterEmail,
       recipientName: client.contact_person || client.name,
-      eventType: created.jobcardNumber ? 'JOBCARD_SCHEDULED' : 'TICKET_CREATED',
+      eventType: 'TICKET_CREATED',
       subject: ackSubject,
-      bodyText: ackBody,
+      bodyText: loggedRendered.text,
+      html: loggedRendered.html,
       replyTo: replyToAddr,
       messageId: ackMsgId,
       inReplyTo: created.initialMsgId,
@@ -2584,12 +2833,66 @@ export function createApiRouter(): Router {
       created.ticketId,
       replyToAddr,
       ackSubject,
-      ackBody,
-      ackBody,
+      loggedRendered.text,
+      loggedRendered.text,
       ackSendResult.message_id_header,
       created.initialMsgId,
       new Date().toISOString(),
     );
+
+    if (assignedTech) {
+      const assignMsgId = `<${created.ticketCode.toLowerCase()}-assign-${Date.now()}@${helpdeskDomain}>`;
+      const assignedRendered = renderEmailTemplate('ticket_assigned', {
+        ticket_code: created.ticketCode,
+        ticket_title: String(title).trim(),
+        ticket_description: String(description || title).trim(),
+        ticket_status: 'Assigned',
+        ticket_priority: effectivePriority,
+        ticket_category: String(category || 'Support'),
+        client_name: client.name,
+        contact_name: client.contact_person || client.name,
+        site_name: siteRow?.name || 'Primary Site',
+        assigned_tech_name: assignedTech.name,
+        assigned_tech_email: assignedTech.email,
+        sla_cutoff: formatReadableDate(cutoffIso),
+        reply_to_email: replyToAddr,
+        support_email: helpdeskAddr,
+      });
+      const assignSubject = assignedRendered.subject.includes(created.ticketCode)
+        ? assignedRendered.subject
+        : `[${created.ticketCode}] ${assignedRendered.subject}`;
+
+      const assignSendRes = await dispatchTicketNotification({
+        ticketId: created.ticketId,
+        ticketCode: created.ticketCode,
+        clientId: effectiveClientId,
+        recipientEmail: requesterEmail,
+        recipientName: client.contact_person || client.name,
+        cc: assignedTech.email,
+        eventType: 'TICKET_ASSIGNED',
+        subject: assignSubject,
+        bodyText: assignedRendered.text,
+        html: assignedRendered.html,
+        replyTo: replyToAddr,
+        messageId: assignMsgId,
+        inReplyTo: ackSendResult.message_id_header,
+        references: [created.initialMsgId, ackSendResult.message_id_header],
+      });
+
+      db.prepare(
+        `INSERT INTO ticket_messages (ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
+         VALUES (?, 'outbound', 0, ?, 'Codexict CRM Support Desk', ?, ?, ?, ?, ?, '[]', ?)`,
+      ).run(
+        created.ticketId,
+        replyToAddr,
+        assignSubject,
+        assignedRendered.text,
+        assignedRendered.text,
+        assignSendRes.message_id_header,
+        ackSendResult.message_id_header,
+        new Date().toISOString(),
+      );
+    }
 
     broadcastEvent('ticket:updated', { ticketId: created.ticketId, action: 'created' }, effectiveClientId);
     res.status(201).json({
@@ -2726,6 +3029,23 @@ export function createApiRouter(): Router {
           }
         }
       } else {
+        const replyRendered = renderEmailTemplate('ticket_agent_reply', {
+          ticket_code: codeLabel,
+          ticket_title: ticket.title,
+          ticket_status: ticket.status,
+          client_name: ticket.client_name,
+          contact_name: ticket.client_contact || ticket.client_name,
+          reply_message: rawBody,
+          agent_name: user.name,
+          reply_to_email: replyToAddr,
+          support_email: getHelpdeskEmailAddress(),
+        });
+        const finalSubject =
+          customSubject && customSubject.includes(codeLabel)
+            ? customSubject
+            : replyRendered.subject.includes(codeLabel)
+              ? replyRendered.subject
+              : subjectLine;
         await dispatchTicketNotification({
           ticketId,
           ticketCode: codeLabel,
@@ -2733,8 +3053,9 @@ export function createApiRouter(): Router {
           recipientEmail: ticket.requester_email || ticket.client_email,
           recipientName: ticket.client_contact || ticket.client_name,
           eventType: 'TICKET_AGENT_REPLY',
-          subject: subjectLine,
-          bodyText: `${rawBody}\n\n— ${user.name}, Codexict CRM Support\nReply directly to ${replyToAddr} to continue this thread.`,
+          subject: finalSubject,
+          bodyText: replyRendered.text,
+          html: replyRendered.html,
           replyTo: replyToAddr,
           messageId: newMsgId,
           inReplyTo: threadHeaders.inReplyTo,
@@ -2754,8 +3075,11 @@ export function createApiRouter(): Router {
       const id = Number(req.params.id);
       const existing = db
         .prepare(
-          `SELECT t.*, c.email as client_email, c.contact_person as client_contact, c.name as client_name
-           FROM tickets t JOIN clients c ON c.id = t.client_id WHERE t.id = ?`,
+          `SELECT t.*, c.email as client_email, c.contact_person as client_contact, c.name as client_name, s.name as site_name
+           FROM tickets t
+           JOIN clients c ON c.id = t.client_id
+           JOIN sites s ON s.id = t.site_id
+           WHERE t.id = ?`,
         )
         .get(id) as
         | {
@@ -2765,6 +3089,8 @@ export function createApiRouter(): Router {
             requester_email: string;
             client_id: number;
             title: string;
+            description: string;
+            category: string;
             status: string;
             priority: string;
             assigned_tech_id: number | null;
@@ -2772,6 +3098,7 @@ export function createApiRouter(): Router {
             client_email: string;
             client_contact: string;
             client_name: string;
+            site_name: string;
           }
         | undefined;
 
@@ -2796,19 +3123,17 @@ export function createApiRouter(): Router {
       const completedAt = nextStatus === 'Completed' || nextStatus === 'Closed' ? now : null;
       const codeLabel = existing.ticket_code || existing.ticket_number;
       const helpdeskDomain = getHelpdeskDomain();
+      const helpdeskAddr = getHelpdeskEmailAddress();
       const replyToAddr = buildReplyToAddress(codeLabel);
-      const threadHeaders = getTicketThreadHeaders(id);
-      const statusMsgId = `<status-${id}-${Date.now()}@${helpdeskDomain}>`;
       const linkedJc = db
         .prepare('SELECT work_summary, hours_logged FROM jobcards WHERE ticket_id = ?')
         .get(id) as { work_summary?: string; hours_logged?: number } | undefined;
-      const isTicketCompletion = nextStatus === 'Completed' || nextStatus === 'Closed';
-      const statusSubject = isTicketCompletion
-        ? `[${codeLabel}] Ticket ${nextStatus} — ${existing.title}`
-        : `[${codeLabel}] Status Updated: ${nextStatus} — ${existing.title}`;
-      const statusBody = isTicketCompletion
-        ? `Ticket ${codeLabel} (${existing.title}) has been marked '${nextStatus}' at ${now}. Work summary: ${linkedJc?.work_summary?.trim() || 'Service resolved and verified.'}${linkedJc?.hours_logged ? ` Hours logged: ${linkedJc.hours_logged}.` : ''} Reply directly to ${replyToAddr} if further assistance is needed.`
-        : `Ticket ${codeLabel} (${existing.title}) is now '${nextStatus}'. Priority: ${nextPriority}. SLA Cutoff: ${nextCutoff}. Reply directly to ${replyToAddr} to update this thread.`;
+
+      const assignedNow =
+        nextTechId !== null &&
+        (nextTechId !== existing.assigned_tech_id ||
+          (nextStatus === 'Assigned' && existing.status !== 'Assigned'));
+      const closedNow = nextStatus === 'Closed' && existing.status !== 'Closed';
 
       runInTransaction(() => {
         db.prepare(
@@ -2864,6 +3189,54 @@ export function createApiRouter(): Router {
           `Status: ${nextStatus} | Priority: ${nextPriority} | Cutoff: ${nextCutoff}`,
           now,
         );
+      });
+
+      const assignedTech = nextTechId
+        ? (db
+            .prepare('SELECT id, name, email FROM users WHERE id = ? AND active = 1')
+            .get(nextTechId) as { id: number; name: string; email: string } | undefined)
+        : undefined;
+
+      // Only notify client when: (1) Ticket Assigned (CC assigned tech), or (2) Ticket Closed
+      if (assignedNow && assignedTech) {
+        const threadHeaders = getTicketThreadHeaders(id);
+        const assignMsgId = `<assign-${id}-${Date.now()}@${helpdeskDomain}>`;
+        const rendered = renderEmailTemplate('ticket_assigned', {
+          ticket_code: codeLabel,
+          ticket_title: existing.title,
+          ticket_description: existing.description,
+          ticket_status: nextStatus,
+          ticket_priority: nextPriority,
+          ticket_category: existing.category,
+          client_name: existing.client_name,
+          contact_name: existing.client_contact || existing.client_name,
+          site_name: existing.site_name,
+          assigned_tech_name: assignedTech.name,
+          assigned_tech_email: assignedTech.email,
+          sla_cutoff: formatReadableDate(nextCutoff),
+          reply_to_email: replyToAddr,
+          support_email: helpdeskAddr,
+        });
+        const assignSubject = rendered.subject.includes(codeLabel)
+          ? rendered.subject
+          : `[${codeLabel}] ${rendered.subject}`;
+
+        const sendRes = await dispatchTicketNotification({
+          ticketId: id,
+          ticketCode: codeLabel,
+          clientId: existing.client_id,
+          recipientEmail: existing.requester_email || existing.client_email,
+          recipientName: existing.client_contact || existing.client_name,
+          cc: assignedTech.email,
+          eventType: 'TICKET_ASSIGNED',
+          subject: assignSubject,
+          bodyText: rendered.text,
+          html: rendered.html,
+          replyTo: replyToAddr,
+          messageId: assignMsgId,
+          inReplyTo: threadHeaders.inReplyTo,
+          references: threadHeaders.references,
+        });
 
         db.prepare(
           `INSERT INTO ticket_messages (ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
@@ -2871,32 +3244,73 @@ export function createApiRouter(): Router {
         ).run(
           id,
           replyToAddr,
-          `${req.user!.name} (Status Update)`,
-          statusSubject,
-          statusBody,
-          statusBody,
-          statusMsgId,
+          `${req.user!.name} (Ticket Assigned)`,
+          assignSubject,
+          rendered.text,
+          rendered.text,
+          sendRes.message_id_header,
           threadHeaders.inReplyTo || '',
           now,
         );
-      });
+      }
 
-      const eventType =
-        nextStatus === 'Completed' ? 'TICKET_COMPLETED' : 'TICKET_STATUS_UPDATED';
-      await dispatchTicketNotification({
-        ticketId: id,
-        ticketCode: codeLabel,
-        clientId: existing.client_id,
-        recipientEmail: existing.requester_email || existing.client_email,
-        recipientName: existing.client_contact || existing.client_name,
-        eventType,
-        subject: statusSubject,
-        bodyText: statusBody,
-        replyTo: replyToAddr,
-        messageId: statusMsgId,
-        inReplyTo: threadHeaders.inReplyTo,
-        references: threadHeaders.references,
-      });
+      if (closedNow) {
+        const threadHeaders = getTicketThreadHeaders(id);
+        const closeMsgId = `<closed-${id}-${Date.now()}@${helpdeskDomain}>`;
+        const rendered = renderEmailTemplate('ticket_closed', {
+          ticket_code: codeLabel,
+          ticket_title: existing.title,
+          ticket_description: existing.description,
+          ticket_status: 'Closed',
+          ticket_priority: nextPriority,
+          ticket_category: existing.category,
+          client_name: existing.client_name,
+          contact_name: existing.client_contact || existing.client_name,
+          site_name: existing.site_name,
+          assigned_tech_name: assignedTech?.name || 'Support Team',
+          assigned_tech_email: assignedTech?.email || helpdeskAddr,
+          sla_cutoff: formatReadableDate(nextCutoff),
+          closed_at: formatReadableDate(now),
+          work_summary: linkedJc?.work_summary?.trim() || 'Issue resolved and ticket closed.',
+          hours_logged: linkedJc?.hours_logged ?? 0,
+          reply_to_email: replyToAddr,
+          support_email: helpdeskAddr,
+        });
+        const closeSubject = rendered.subject.includes(codeLabel)
+          ? rendered.subject
+          : `[${codeLabel}] ${rendered.subject}`;
+
+        const sendRes = await dispatchTicketNotification({
+          ticketId: id,
+          ticketCode: codeLabel,
+          clientId: existing.client_id,
+          recipientEmail: existing.requester_email || existing.client_email,
+          recipientName: existing.client_contact || existing.client_name,
+          eventType: 'TICKET_CLOSED',
+          subject: closeSubject,
+          bodyText: rendered.text,
+          html: rendered.html,
+          replyTo: replyToAddr,
+          messageId: closeMsgId,
+          inReplyTo: threadHeaders.inReplyTo,
+          references: threadHeaders.references,
+        });
+
+        db.prepare(
+          `INSERT INTO ticket_messages (ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
+           VALUES (?, 'outbound', 0, ?, ?, ?, ?, ?, ?, ?, '[]', ?)`,
+        ).run(
+          id,
+          replyToAddr,
+          `${req.user!.name} (Ticket Closed)`,
+          closeSubject,
+          rendered.text,
+          rendered.text,
+          sendRes.message_id_header,
+          threadHeaders.inReplyTo || '',
+          now,
+        );
+      }
 
       broadcastEvent('ticket:updated', { ticketId: id }, existing.client_id);
       res.json({ ok: true });
@@ -2938,11 +3352,12 @@ export function createApiRouter(): Router {
       const id = Number(req.params.id);
       const jc = db
         .prepare(
-          `SELECT j.*, t.id as ticket_id, t.ticket_number, t.ticket_code, t.requester_email, t.title as ticket_title, t.client_id, t.amc_contract_id,
-             c.email as client_email, c.contact_person as client_contact, c.name as client_name
+          `SELECT j.*, t.id as ticket_id, t.ticket_number, t.ticket_code, t.requester_email, t.title as ticket_title, t.description as ticket_description, t.priority as ticket_priority, t.category as ticket_category, t.status as ticket_status, t.client_id, t.amc_contract_id,
+             c.email as client_email, c.contact_person as client_contact, c.name as client_name, s.name as site_name
            FROM jobcards j
            JOIN tickets t ON t.id = j.ticket_id
            JOIN clients c ON c.id = t.client_id
+           JOIN sites s ON s.id = t.site_id
            WHERE j.id = ?`,
         )
         .get(id) as
@@ -2954,11 +3369,16 @@ export function createApiRouter(): Router {
             ticket_code: string | null;
             requester_email: string;
             ticket_title: string;
+            ticket_description: string;
+            ticket_priority: string;
+            ticket_category: string;
+            ticket_status: string;
             client_id: number;
             amc_contract_id: number | null;
             client_email: string;
             client_contact: string;
             client_name: string;
+            site_name: string;
             status: string;
             technician_id: number | null;
             checklist_json: string;
@@ -3008,6 +3428,9 @@ export function createApiRouter(): Router {
             ? Number(technician_id)
             : null
           : jc.technician_id;
+
+      const assignedNow = nextTechId !== null && nextTechId !== jc.technician_id;
+      const closedNow = nextStatus === 'Closed' && jc.status !== 'Closed';
 
       runInTransaction(() => {
         db.prepare(
@@ -3061,56 +3484,140 @@ export function createApiRouter(): Router {
           jc.ticket_id,
           req.user!.name,
           req.user!.role,
-          nextStatus === 'Completed' ? 'TICKET_COMPLETED' : 'JOBCARD_PROGRESS',
+          nextStatus === 'Completed' || nextStatus === 'Closed'
+            ? 'TICKET_COMPLETED'
+            : 'JOBCARD_PROGRESS',
           `Jobcard ${jc.jobcard_number} updated (${nextStatus})${nextSignoffName ? ` — Signed off by ${nextSignoffName}` : ''}.`,
           now,
         );
       });
 
-      const isCompletion = nextStatus === 'Completed' && jc.status !== 'Completed';
       const codeLabel = jc.ticket_code || jc.ticket_number;
       const helpdeskDomain = getHelpdeskDomain();
+      const helpdeskAddr = getHelpdeskEmailAddress();
       const replyToAddr = buildReplyToAddress(codeLabel);
-      const threadHeaders = getTicketThreadHeaders(jc.ticket_id);
-      const jcMsgId = `<jc-${jc.id}-${Date.now()}@${helpdeskDomain}>`;
-      const jcSubject = isCompletion
-        ? `[${codeLabel}] Work Completed — ${jc.ticket_title}`
-        : `[${codeLabel}] Jobcard Update (${nextStatus}) — ${jc.ticket_title}`;
-      const jcBody = isCompletion
-        ? `Jobcard ${jc.jobcard_number} completed at ${now}. Summary: ${work_summary || jc.work_summary || 'Service completed.'} Hours logged: ${nextHours}.`
-        : `Jobcard ${jc.jobcard_number} progressed to '${nextStatus}'. Technician notes: ${technician_notes || jc.technician_notes || 'Updated on site.'}`;
+      const assignedTech = nextTechId
+        ? (db
+            .prepare('SELECT id, name, email FROM users WHERE id = ? AND active = 1')
+            .get(nextTechId) as { id: number; name: string; email: string } | undefined)
+        : undefined;
 
-      if (nextStatus !== jc.status || isCompletion) {
+      // Only notify client when technician is assigned (CC tech) or ticket/jobcard is Closed
+      if (assignedNow && assignedTech) {
+        const threadHeaders = getTicketThreadHeaders(jc.ticket_id);
+        const assignMsgId = `<jc-assign-${jc.id}-${Date.now()}@${helpdeskDomain}>`;
+        const rendered = renderEmailTemplate('ticket_assigned', {
+          ticket_code: codeLabel,
+          ticket_title: jc.ticket_title,
+          ticket_description: jc.ticket_description,
+          ticket_status: nextStatus === 'Scheduled' ? 'Assigned' : nextStatus,
+          ticket_priority: jc.ticket_priority,
+          ticket_category: jc.ticket_category,
+          client_name: jc.client_name,
+          contact_name: jc.client_contact || jc.client_name,
+          site_name: jc.site_name,
+          assigned_tech_name: assignedTech.name,
+          assigned_tech_email: assignedTech.email,
+          sla_cutoff: formatReadableDate(nextCutoff),
+          reply_to_email: replyToAddr,
+          support_email: helpdeskAddr,
+        });
+        const assignSubject = rendered.subject.includes(codeLabel)
+          ? rendered.subject
+          : `[${codeLabel}] ${rendered.subject}`;
+
+        const sendRes = await dispatchTicketNotification({
+          ticketId: jc.ticket_id,
+          ticketCode: codeLabel,
+          clientId: jc.client_id,
+          recipientEmail: jc.requester_email || jc.client_email,
+          recipientName: jc.client_contact || jc.client_name,
+          cc: assignedTech.email,
+          eventType: 'TICKET_ASSIGNED',
+          subject: assignSubject,
+          bodyText: rendered.text,
+          html: rendered.html,
+          replyTo: replyToAddr,
+          messageId: assignMsgId,
+          inReplyTo: threadHeaders.inReplyTo,
+          references: threadHeaders.references,
+        });
+
         db.prepare(
           `INSERT INTO ticket_messages (ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
            VALUES (?, 'outbound', 0, ?, ?, ?, ?, ?, ?, ?, '[]', ?)`,
         ).run(
           jc.ticket_id,
           replyToAddr,
-          `${req.user!.name} (Jobcard Update)`,
-          jcSubject,
-          jcBody,
-          jcBody,
-          jcMsgId,
+          `${req.user!.name} (Ticket Assigned)`,
+          assignSubject,
+          rendered.text,
+          rendered.text,
+          sendRes.message_id_header,
           threadHeaders.inReplyTo || '',
           now,
         );
       }
 
-      await dispatchTicketNotification({
-        ticketId: jc.ticket_id,
-        ticketCode: codeLabel,
-        clientId: jc.client_id,
-        recipientEmail: jc.requester_email || jc.client_email,
-        recipientName: jc.client_contact || jc.client_name,
-        eventType: isCompletion ? 'TICKET_COMPLETED' : 'JOBCARD_PROGRESS',
-        subject: jcSubject,
-        bodyText: jcBody,
-        replyTo: replyToAddr,
-        messageId: jcMsgId,
-        inReplyTo: threadHeaders.inReplyTo,
-        references: threadHeaders.references,
-      });
+      if (closedNow) {
+        const threadHeaders = getTicketThreadHeaders(jc.ticket_id);
+        const closeMsgId = `<jc-closed-${jc.id}-${Date.now()}@${helpdeskDomain}>`;
+        const rendered = renderEmailTemplate('ticket_closed', {
+          ticket_code: codeLabel,
+          ticket_title: jc.ticket_title,
+          ticket_description: jc.ticket_description,
+          ticket_status: 'Closed',
+          ticket_priority: jc.ticket_priority,
+          ticket_category: jc.ticket_category,
+          client_name: jc.client_name,
+          contact_name: jc.client_contact || jc.client_name,
+          site_name: jc.site_name,
+          assigned_tech_name: assignedTech?.name || 'Support Team',
+          assigned_tech_email: assignedTech?.email || helpdeskAddr,
+          sla_cutoff: formatReadableDate(nextCutoff),
+          closed_at: formatReadableDate(now),
+          work_summary:
+            (work_summary !== undefined ? String(work_summary) : jc.work_summary)?.trim() ||
+            'Service completed and ticket closed.',
+          hours_logged: nextHours,
+          reply_to_email: replyToAddr,
+          support_email: helpdeskAddr,
+        });
+        const closeSubject = rendered.subject.includes(codeLabel)
+          ? rendered.subject
+          : `[${codeLabel}] ${rendered.subject}`;
+
+        const sendRes = await dispatchTicketNotification({
+          ticketId: jc.ticket_id,
+          ticketCode: codeLabel,
+          clientId: jc.client_id,
+          recipientEmail: jc.requester_email || jc.client_email,
+          recipientName: jc.client_contact || jc.client_name,
+          eventType: 'TICKET_CLOSED',
+          subject: closeSubject,
+          bodyText: rendered.text,
+          html: rendered.html,
+          replyTo: replyToAddr,
+          messageId: closeMsgId,
+          inReplyTo: threadHeaders.inReplyTo,
+          references: threadHeaders.references,
+        });
+
+        db.prepare(
+          `INSERT INTO ticket_messages (ticket_id, direction, is_internal, sender_email, sender_name, subject, body_text, stripped_reply_text, message_id_header, in_reply_to_header, attachments_json, created_at)
+           VALUES (?, 'outbound', 0, ?, ?, ?, ?, ?, ?, ?, '[]', ?)`,
+        ).run(
+          jc.ticket_id,
+          replyToAddr,
+          `${req.user!.name} (Ticket Closed)`,
+          closeSubject,
+          rendered.text,
+          rendered.text,
+          sendRes.message_id_header,
+          threadHeaders.inReplyTo || '',
+          now,
+        );
+      }
 
       broadcastEvent('jobcard:updated', { jobcardId: id, ticketId: jc.ticket_id }, jc.client_id);
       const updated = db

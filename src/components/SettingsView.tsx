@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  FileCode2,
   KeyRound,
   Mail,
   Plus,
+  RotateCcw,
   Send,
   Shield,
   Sliders,
@@ -21,6 +23,8 @@ import { getFirebaseClientSummary, signInWithGooglePopup } from '../lib/firebase
 import type {
   AppSettingsRecord,
   ClientRecord,
+  EmailTemplateKey,
+  EmailTemplateRecord,
   NotificationLogRecord,
   SettingsRuntimeStatus,
   UserAccount,
@@ -35,7 +39,17 @@ interface SettingsViewProps {
   onRefreshAll: () => Promise<void>;
 }
 
-type SettingsTab = 'general' | 'users' | 'firebase' | 'resend';
+type SettingsTab = 'general' | 'users' | 'firebase' | 'resend' | 'templates';
+
+function escapePreviewHtml(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/\r?\n/g, '<br />');
+}
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   currentUser,
@@ -81,16 +95,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [resetConfirmText, setResetConfirmText] = useState('');
   const [resetKeepStaff, setResetKeepStaff] = useState(false);
 
+  // HTML Email Templates state
+  const [templates, setTemplates] = useState<EmailTemplateRecord[]>([]);
+  const [placeholders, setPlaceholders] = useState<Array<{ key: string; label: string }>>([]);
+  const [activeTemplateKey, setActiveTemplateKey] = useState<EmailTemplateKey>('ticket_logged');
+  const [editSubject, setEditSubject] = useState('');
+  const [editHtml, setEditHtml] = useState('');
+  const [templateTestEmail, setTemplateTestEmail] = useState(currentUser.email);
+  const htmlTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
   const loadSettingsAndUsers = useCallback(async () => {
     setLoading(true);
     try {
-      const [settingsResp, usersResp] = await Promise.all([
+      const [settingsResp, usersResp, templatesResp] = await Promise.all([
         apiFetch<{ settings: AppSettingsRecord; status: SettingsRuntimeStatus }>('/settings'),
         apiFetch<{ items: UserAccount[] }>('/users'),
+        apiFetch<{
+          items: EmailTemplateRecord[];
+          placeholders: Array<{ key: string; label: string }>;
+        }>('/email-templates'),
       ]);
       setSettings(settingsResp.settings);
       setStatus(settingsResp.status);
       setUsers(usersResp.items);
+      setTemplates(templatesResp.items || []);
+      setPlaceholders(templatesResp.placeholders || []);
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -104,6 +133,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   useEffect(() => {
     void loadSettingsAndUsers();
   }, [loadSettingsAndUsers]);
+
+  const activeTemplate = useMemo(
+    () => templates.find((t) => t.template_key === activeTemplateKey) || null,
+    [templates, activeTemplateKey],
+  );
+
+  useEffect(() => {
+    if (activeTemplate) {
+      setEditSubject(activeTemplate.subject_template);
+      setEditHtml(activeTemplate.html_template);
+    }
+  }, [activeTemplate]);
 
   async function handleSaveSettings(e?: React.FormEvent) {
     if (e) e.preventDefault();
@@ -311,6 +352,168 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   }
 
+  async function handleSaveTemplate(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (!editSubject.trim() || !editHtml.trim()) {
+      setFeedback({ type: 'err', text: 'Subject template and HTML body cannot be empty.' });
+      return;
+    }
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const resp = await apiFetch<{ item: EmailTemplateRecord }>(
+        `/email-templates/${activeTemplateKey}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            subject_template: editSubject,
+            html_template: editHtml,
+          }),
+        },
+      );
+      setTemplates((prev) =>
+        prev.map((t) => (t.template_key === resp.item.template_key ? resp.item : t)),
+      );
+      setFeedback({ type: 'ok', text: `Saved HTML template "${resp.item.name}".` });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to save email template',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleResetTemplate() {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const resp = await apiFetch<{ item: EmailTemplateRecord }>(
+        `/email-templates/${activeTemplateKey}/reset`,
+        { method: 'POST' },
+      );
+      setTemplates((prev) =>
+        prev.map((t) => (t.template_key === resp.item.template_key ? resp.item : t)),
+      );
+      setEditSubject(resp.item.subject_template);
+      setEditHtml(resp.item.html_template);
+      setFeedback({ type: 'ok', text: `Restored default HTML for "${resp.item.name}".` });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to reset email template',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSendTemplateTest() {
+    const recipient = templateTestEmail.trim();
+    if (!recipient || !recipient.includes('@')) {
+      setFeedback({ type: 'err', text: 'Enter a valid recipient email for the sample test.' });
+      return;
+    }
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const resp = await apiFetch<{ item: NotificationLogRecord }>(
+        `/email-templates/${activeTemplateKey}/test`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            recipient_email: recipient,
+            subject_template: editSubject,
+            html_template: editHtml,
+          }),
+        },
+      );
+      await onRefreshAll();
+      setFeedback({
+        type: resp.item.delivery_status === 'Failed' ? 'err' : 'ok',
+        text:
+          resp.item.delivery_status === 'Failed'
+            ? `Test failed: ${resp.item.error_message || 'Check RESEND_API_KEY and verified sender domain'}`
+            : `Sample email (${resp.item.delivery_status}) dispatched via ${resp.item.provider} to ${resp.item.recipient_email}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to send sample email',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function insertPlaceholderIntoHtml(variableKey: string) {
+    const token = `{{${variableKey}}}`;
+    const el = htmlTextareaRef.current;
+    if (!el) {
+      setEditHtml((prev) => `${prev}${token}`);
+      return;
+    }
+    const start = el.selectionStart ?? editHtml.length;
+    const end = el.selectionEnd ?? editHtml.length;
+    const next = `${editHtml.slice(0, start)}${token}${editHtml.slice(end)}`;
+    setEditHtml(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(start + token.length, start + token.length);
+    });
+  }
+
+  const templatePreview = useMemo(() => {
+    const companyName = settings?.company_name || 'Codexict CRM';
+    const domain = settings?.resend_receiving_domain || 'tickets.codexict.co.ke';
+    const supportEmail = settings?.helpdesk_email || 'support@codexict.co.ke';
+    const sampleMap: Record<string, string> = {
+      company_name: companyName,
+      ticket_code: 'TKT-1042',
+      ticket_title: 'Core Router Fiber Uplink Intermittency',
+      ticket_description:
+        'Primary WAN interface on Floor 2 Rack B is reporting CRC errors and packet loss.',
+      ticket_status:
+        activeTemplateKey === 'ticket_closed'
+          ? 'Closed'
+          : activeTemplateKey === 'ticket_assigned'
+            ? 'Assigned'
+            : 'New',
+      ticket_priority: 'High',
+      ticket_category: 'Support',
+      client_name: 'Commission for University Education',
+      contact_name: currentUser.name,
+      site_name: 'Red Hill Branch',
+      assigned_tech_name: 'Grace Wanjiku',
+      assigned_tech_email: currentUser.email,
+      sla_cutoff: 'Dec 16, 2026, 04:30 PM',
+      closed_at: 'Dec 16, 2026, 02:15 PM',
+      work_summary:
+        'Replaced degraded SFP transceiver on Core Switch Gi0/1 and verified zero packet loss over 30 minutes.',
+      hours_logged: '2.5',
+      reply_message:
+        'Our engineer is on-site testing the SFP module now and will share final diagnostics shortly.',
+      agent_name: currentUser.name,
+      reply_to_email: `support+TKT-1042@${domain}`,
+      support_email: supportEmail,
+    };
+
+    const renderedSubject = editSubject.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_m, k) => {
+      return sampleMap[k] ?? '';
+    });
+    const renderedHtml = editHtml.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_m, k) => {
+      return escapePreviewHtml(sampleMap[k] ?? '');
+    });
+    return { subject: renderedSubject, html: renderedHtml };
+  }, [editSubject, editHtml, activeTemplateKey, settings, currentUser.email, currentUser.name]);
+
+  const templateIsDirty = Boolean(
+    activeTemplate &&
+      (editSubject !== activeTemplate.subject_template ||
+        editHtml !== activeTemplate.html_template),
+  );
+
   const fbClient = getFirebaseClientSummary();
   const webhookEndpoint = `${typeof window !== 'undefined' ? window.location.origin : ''}${status?.resend_webhook_url || '/api/webhooks/resend-inbound'}`;
 
@@ -343,6 +546,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               { key: 'users', label: `System Users (${users.length})`, icon: Users },
               { key: 'firebase', label: 'Firebase & Google Login', icon: Shield },
               { key: 'resend', label: 'Resend Inbound Email', icon: Mail },
+              { key: 'templates', label: 'Email Templates', icon: FileCode2 },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -1096,6 +1300,189 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* TAB 5: ADMIN HTML EMAIL TEMPLATES */}
+      {subTab === 'templates' && (
+        <div className="space-y-5">
+          <div className="rounded-xl border border-slate-200 bg-white">
+            <div className="flex flex-col justify-between gap-3 border-b border-slate-200 p-5 sm:flex-row sm:items-center">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  Client Email Notification Templates (HTML)
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  Customize HTML layouts sent when tickets are logged, assigned (CC&apos;ing the technician), closed, or replied to by support staff.
+                </p>
+              </div>
+              {activeTemplate && (
+                <div className="text-xs text-slate-500 whitespace-nowrap">
+                  Last edited by {activeTemplate.updated_by || 'System'} &middot;{' '}
+                  {formatDateOnly(activeTemplate.updated_at)}
+                </div>
+              )}
+            </div>
+
+            {/* Template Selector Strip */}
+            <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50/70 px-5 py-3">
+              {templates.map((tpl) => {
+                const isSelected = tpl.template_key === activeTemplateKey;
+                return (
+                  <button
+                    key={tpl.template_key}
+                    type="button"
+                    onClick={() => {
+                      setFeedback(null);
+                      setActiveTemplateKey(tpl.template_key);
+                    }}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      isSelected
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {tpl.name}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeTemplate && (
+              <form onSubmit={handleSaveTemplate} className="space-y-5 p-5">
+                <div className="flex flex-col justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 sm:flex-row sm:items-center">
+                  <div className="text-xs text-slate-700">{activeTemplate.description}</div>
+                  {templateIsDirty && (
+                    <span className="text-xs font-medium text-amber-700 whitespace-nowrap">
+                      Unsaved changes
+                    </span>
+                  )}
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                    Email Subject Template
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editSubject}
+                    onChange={(e) => setEditSubject(e.target.value)}
+                    placeholder="[{{ticket_code}}] ..."
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                  <div className="mt-1.5 text-xs text-slate-500">
+                    Preview subject:{' '}
+                    <span className="font-medium text-slate-800">{templatePreview.subject}</span>
+                  </div>
+                </div>
+
+                {/* Clickable Placeholder Variable Buttons */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-700">
+                      Insert Dynamic Variable into HTML (click at cursor)
+                    </span>
+                    <span className="text-xs text-slate-400">
+                      Variables are HTML-escaped on delivery
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {placeholders.map((p) => (
+                      <button
+                        key={p.key}
+                        type="button"
+                        title={p.label}
+                        onClick={() => insertPlaceholderIntoHtml(p.key)}
+                        className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800 whitespace-nowrap"
+                      >
+                        {`{{${p.key}}}`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Side-by-Side HTML Code Editor & Live Sandboxed Preview */}
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                  <div className="flex flex-col">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <label className="text-xs font-medium text-slate-700">
+                        HTML Source Code
+                      </label>
+                      <span className="text-[11px] text-slate-400">
+                        Inline CSS recommended for email clients
+                      </span>
+                    </div>
+                    <textarea
+                      ref={htmlTextareaRef}
+                      required
+                      value={editHtml}
+                      onChange={(e) => setEditHtml(e.target.value)}
+                      spellCheck={false}
+                      className="h-[460px] w-full rounded-lg border border-slate-300 bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-100 focus:border-blue-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-col">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="text-xs font-medium text-slate-700">
+                        Live Rendered Preview (Sample Ticket TKT-1042)
+                      </span>
+                      <span className="text-[11px] text-slate-400">Sandboxed render</span>
+                    </div>
+                    <iframe
+                      title="Email template preview"
+                      sandbox=""
+                      srcDoc={templatePreview.html}
+                      className="h-[460px] w-full rounded-lg border border-slate-200 bg-slate-100"
+                    />
+                  </div>
+                </div>
+
+                {/* Footer Actions */}
+                <div className="flex flex-col justify-between gap-3 border-t border-slate-200 pt-4 lg:flex-row lg:items-center">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="email"
+                      value={templateTestEmail}
+                      onChange={(e) => setTemplateTestEmail(e.target.value)}
+                      placeholder="recipient@domain.com"
+                      className="w-60 rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={handleSendTemplateTest}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      Send Sample Test
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={handleResetTemplate}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reset Default HTML
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      {saving ? 'Saving...' : 'Save Email Template'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+          </div>
         </div>
       )}
 

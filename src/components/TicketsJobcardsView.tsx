@@ -910,7 +910,7 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-800"
                             >
                               <UserCheck className="h-3.5 w-3.5" />
-                              Complete &amp; Notify Client
+                              Mark Jobcard Completed
                             </button>
                           )}
                         </div>

@@ -108,6 +108,16 @@ export function initDatabase(): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS email_templates (
+      template_key TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      subject_template TEXT NOT NULL,
+      html_template TEXT NOT NULL,
+      updated_by TEXT NOT NULL DEFAULT 'System',
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS clients (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       client_code TEXT NOT NULL UNIQUE,
