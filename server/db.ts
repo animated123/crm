@@ -468,6 +468,37 @@ export function initDatabase(): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS email_campaigns (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      campaign_code TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      body_text TEXT NOT NULL,
+      html_override TEXT NOT NULL DEFAULT '',
+      cta_label TEXT NOT NULL DEFAULT '',
+      cta_url TEXT NOT NULL DEFAULT '',
+      audience_filter TEXT NOT NULL DEFAULT 'all',
+      recipient_client_ids_json TEXT NOT NULL DEFAULT '[]',
+      total_recipients INTEGER NOT NULL DEFAULT 0,
+      sent_count INTEGER NOT NULL DEFAULT 0,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'Sent',
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS email_campaign_recipients (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      campaign_id INTEGER NOT NULL REFERENCES email_campaigns(id) ON DELETE CASCADE,
+      client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+      client_name TEXT NOT NULL,
+      recipient_email TEXT NOT NULL,
+      delivery_status TEXT NOT NULL DEFAULT 'Delivered',
+      provider TEXT NOT NULL DEFAULT 'ServerMail',
+      error_message TEXT,
+      sent_at TEXT NOT NULL
+    );
   `);
 
   // Safe column migration for existing SQLite files

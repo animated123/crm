@@ -7,6 +7,7 @@ export const EMAIL_TEMPLATE_KEYS: EmailTemplateKey[] = [
   'ticket_assigned',
   'ticket_closed',
   'ticket_agent_reply',
+  'campaign',
 ];
 
 export interface EmailTemplateVariables {
@@ -30,6 +31,11 @@ export interface EmailTemplateVariables {
   agent_name?: string;
   reply_to_email?: string;
   support_email?: string;
+  campaign_title?: string;
+  campaign_subject?: string;
+  campaign_body?: string;
+  cta_label?: string;
+  cta_url?: string;
 }
 
 export const EMAIL_TEMPLATE_PLACEHOLDERS: Array<{ key: keyof EmailTemplateVariables; label: string }> = [
@@ -53,6 +59,10 @@ export const EMAIL_TEMPLATE_PLACEHOLDERS: Array<{ key: keyof EmailTemplateVariab
   { key: 'agent_name', label: 'Agent / Engineer Name' },
   { key: 'reply_to_email', label: 'Thread Reply-To Address' },
   { key: 'support_email', label: 'Helpdesk Support Email' },
+  { key: 'campaign_title', label: 'Campaign Headline' },
+  { key: 'campaign_body', label: 'Campaign Body Message' },
+  { key: 'cta_label', label: 'Campaign CTA Button Label' },
+  { key: 'cta_url', label: 'Campaign CTA Button URL' },
 ];
 
 function wrapEmailLayout(opts: {
@@ -60,13 +70,20 @@ function wrapEmailLayout(opts: {
   statusTag: string;
   headline: string;
   bodyInnerHtml: string;
+  headerRightToken?: string;
+  footerHtml?: string;
 }): string {
+  const rightToken = opts.headerRightToken ?? '{{ticket_code}}';
+  const footerBlock =
+    opts.footerHtml ??
+    `<div>To add an update or attachment to this ticket, reply directly to this email (<a href="mailto:{{reply_to_email}}" style="color:#1d4ed8;text-decoration:none;font-weight:600;">{{reply_to_email}}</a>).</div>
+              <div style="margin-top:6px;color:#64748b;">{{company_name}} Support Desk &middot; {{support_email}}</div>`;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{{ticket_code}} — {{company_name}}</title>
+  <title>${opts.headerRightToken ? `${opts.headerRightToken} — {{company_name}}` : '{{ticket_code}} — {{company_name}}'}</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f1f5f9;padding:32px 16px;">
@@ -81,7 +98,7 @@ function wrapEmailLayout(opts: {
                     {{company_name}}
                   </td>
                   <td align="right" style="font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:13px;font-weight:600;color:#93c5fd;">
-                    {{ticket_code}}
+                    ${rightToken}
                   </td>
                 </tr>
               </table>
@@ -103,8 +120,7 @@ function wrapEmailLayout(opts: {
           </tr>
           <tr>
             <td style="background-color:#f8fafc;border-top:1px solid #e2e8f0;padding:18px 28px;font-size:12px;line-height:1.6;color:#475569;">
-              <div>To add an update or attachment to this ticket, reply directly to this email (<a href="mailto:{{reply_to_email}}" style="color:#1d4ed8;text-decoration:none;font-weight:600;">{{reply_to_email}}</a>).</div>
-              <div style="margin-top:6px;color:#64748b;">{{company_name}} Support Desk &middot; {{support_email}}</div>
+              ${footerBlock}
             </td>
           </tr>
         </table>
@@ -260,6 +276,38 @@ export function getDefaultEmailTemplates(): Array<
 </p>`,
       }),
     },
+    {
+      template_key: 'campaign',
+      name: 'Campaign Broadcast',
+      description: 'HTML layout used when broadcasting announcements, service notices, or promotions to clients.',
+      subject_template: '{{campaign_subject}}',
+      html_template: wrapEmailLayout({
+        accentColor: '#1d4ed8',
+        statusTag: 'Client Announcement',
+        headline: '{{campaign_title}}',
+        headerRightToken: 'Client Update',
+        bodyInnerHtml: `<p style="margin:0 0 16px 0;font-size:14px;line-height:1.65;color:#334155;">
+  Hello {{contact_name}},
+</p>
+<div style="margin:0 0 20px 0;font-size:14px;line-height:1.7;color:#334155;">
+  {{campaign_body}}
+</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:16px;">
+  <tr data-cta-row="true">
+    <td style="padding-top:4px;">
+      <a href="{{cta_url}}" style="display:inline-block;background-color:#1d4ed8;color:#ffffff;font-size:13px;font-weight:600;text-decoration:none;padding:11px 20px;border-radius:8px;">
+        {{cta_label}}
+      </a>
+    </td>
+  </tr>
+</table>
+<p style="margin:12px 0 0 0;font-size:13px;color:#475569;">
+  Prepared for <strong>{{client_name}}</strong> &middot; {{company_name}}
+</p>`,
+        footerHtml: `<div>You received this message as a registered client of <strong>{{company_name}}</strong>.</div>
+              <div style="margin-top:6px;color:#64748b;">Need assistance? Contact us at <a href="mailto:{{support_email}}" style="color:#1d4ed8;text-decoration:none;font-weight:600;">{{support_email}}</a>.</div>`,
+      }),
+    },
   ];
 }
 
@@ -383,6 +431,12 @@ export function renderTemplateStrings(
   variables: EmailTemplateVariables,
 ): { subject: string; html: string; text: string } {
   const settings = getAppSettings();
+  const safeCtaUrl = (() => {
+    const raw = String(variables.cta_url || '').trim();
+    if (!raw) return '';
+    return /^https?:\/\//i.test(raw) || raw.startsWith('mailto:') ? raw : '';
+  })();
+
   const merged: Record<string, string> = {
     company_name: settings.company_name || 'Codexict CRM',
     ticket_code: String(variables.ticket_code || 'TKT-1001'),
@@ -404,7 +458,22 @@ export function renderTemplateStrings(
     agent_name: String(variables.agent_name || `${settings.company_name} Support`),
     reply_to_email: String(variables.reply_to_email || settings.helpdesk_email),
     support_email: String(variables.support_email || settings.helpdesk_email),
+    campaign_title: String(variables.campaign_title || 'Service Update & Client Notice'),
+    campaign_subject: String(
+      variables.campaign_subject || variables.campaign_title || `${settings.company_name} Update`,
+    ),
+    campaign_body: String(variables.campaign_body || ''),
+    cta_label: String(variables.cta_label || 'Learn More'),
+    cta_url: safeCtaUrl,
   };
+
+  let preparedHtmlTemplate = htmlTemplate;
+  if (!safeCtaUrl) {
+    preparedHtmlTemplate = preparedHtmlTemplate.replace(
+      /<tr[^>]*data-cta-row[^>]*>[\s\S]*?<\/tr>/gi,
+      '',
+    );
+  }
 
   const replaceTokens = (tpl: string, isHtml: boolean): string =>
     tpl.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, rawKey: string) => {
@@ -413,14 +482,19 @@ export function renderTemplateStrings(
         return val.replace(/[\r\n]+/g, ' ');
       }
       const escaped = escapeHtmlValue(val);
-      if (rawKey === 'reply_message' || rawKey === 'ticket_description' || rawKey === 'work_summary') {
+      if (
+        rawKey === 'reply_message' ||
+        rawKey === 'ticket_description' ||
+        rawKey === 'work_summary' ||
+        rawKey === 'campaign_body'
+      ) {
         return escaped.replace(/\r?\n/g, '<br />');
       }
       return escaped;
     });
 
   const subject = replaceTokens(subjectTemplate, false).trim();
-  const html = replaceTokens(htmlTemplate, true);
+  const html = replaceTokens(preparedHtmlTemplate, true);
   const text = htmlToPlainEmailText(html);
 
   return { subject, html, text };

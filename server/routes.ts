@@ -23,6 +23,7 @@ import {
   EMAIL_TEMPLATE_KEYS,
   EMAIL_TEMPLATE_PLACEHOLDERS,
   formatReadableDate,
+  getEmailTemplate,
   listEmailTemplates,
   renderEmailTemplate,
   renderTemplateStrings,
@@ -52,7 +53,10 @@ import {
   verifyInboundWebhookSecret,
 } from './services/inboundEmailService.ts';
 import type {
+  CampaignAudienceFilter,
   CommercialLineItem,
+  EmailCampaignRecord,
+  EmailCampaignRecipientRecord,
   EmailTemplateKey,
   JobcardChecklistItem,
   JobcardPhotoItem,
@@ -1126,6 +1130,12 @@ export function createApiRouter(): Router {
         agent_name: req.user!.name,
         reply_to_email: replyToAddr,
         support_email: settings.helpdesk_email,
+        campaign_title: 'Scheduled Fiber Maintenance & Network Upgrade',
+        campaign_subject: `${settings.company_name}: Network Maintenance & Upgrade Notice`,
+        campaign_body:
+          'We are upgrading our core routing infrastructure this Saturday between 01:00 and 04:00 EAT to improve uptime and throughput.\n\nNo action is required on your end. Our NOC engineers will monitor all client links throughout the window.',
+        cta_label: 'View Service Portal',
+        cta_url: 'https://codexict.co.ke',
       };
 
       const customSubject =
@@ -1144,18 +1154,309 @@ export function createApiRouter(): Router {
 
       const result = await dispatchTicketNotification({
         ticketId: null,
-        ticketCode: 'TKT-1042',
+        ticketCode: key === 'campaign' ? null : 'TKT-1042',
         recipientEmail,
         recipientName: req.user!.name,
         eventType: `TEMPLATE_TEST_${key.toUpperCase()}`,
         subject: rendered.subject,
         bodyText: rendered.text,
         html: rendered.html,
-        replyTo: replyToAddr,
+        replyTo: key === 'campaign' ? settings.helpdesk_email : replyToAddr,
       });
       res.json({ item: result });
     },
   );
+
+  // ── Email Campaigns (Client Broadcasts) ────────────────────────────────────
+  function hydrateCampaignRow(row: Record<string, unknown>): EmailCampaignRecord {
+    let clientIds: number[] = [];
+    try {
+      const parsed = JSON.parse(String(row.recipient_client_ids_json || '[]'));
+      if (Array.isArray(parsed)) {
+        clientIds = parsed.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0);
+      }
+    } catch {
+      clientIds = [];
+    }
+    const { recipient_client_ids_json: _rawIds, ...rest } = row;
+    return {
+      ...(rest as unknown as Omit<EmailCampaignRecord, 'recipient_client_ids'>),
+      recipient_client_ids: clientIds,
+    };
+  }
+
+  function resolveCampaignClients(
+    audienceFilter: CampaignAudienceFilter,
+    selectedClientIds: number[],
+  ): Array<{ id: number; name: string; contact_person: string; email: string; type: string }> {
+    const allClients = db
+      .prepare('SELECT id, name, contact_person, email, type FROM clients ORDER BY name ASC')
+      .all() as Array<{
+      id: number;
+      name: string;
+      contact_person: string;
+      email: string;
+      type: string;
+    }>;
+
+    const selectedSet = new Set(selectedClientIds.map((id) => Number(id)));
+    const filtered = allClients.filter((c) => {
+      const email = String(c.email || '').trim().toLowerCase();
+      if (!email || !email.includes('@')) return false;
+      if (audienceFilter === 'Corporate') return c.type === 'Corporate';
+      if (audienceFilter === 'Individual') return c.type === 'Individual';
+      if (audienceFilter === 'selected') return selectedSet.has(c.id);
+      return true;
+    });
+
+    const seenEmails = new Set<string>();
+    const deduped: typeof filtered = [];
+    for (const c of filtered) {
+      const normalized = c.email.trim().toLowerCase();
+      if (seenEmails.has(normalized)) continue;
+      seenEmails.add(normalized);
+      deduped.push({ ...c, email: normalized });
+    }
+    return deduped;
+  }
+
+  router.get('/campaigns', requireRoles('Admin', 'Dispatcher'), (_req, res) => {
+    const rows = db
+      .prepare('SELECT * FROM email_campaigns ORDER BY id DESC')
+      .all() as Array<Record<string, unknown>>;
+    const campaignTemplate = getEmailTemplate('campaign');
+    res.json({
+      items: rows.map(hydrateCampaignRow),
+      template: campaignTemplate,
+    });
+  });
+
+  router.get('/campaigns/:id', requireRoles('Admin', 'Dispatcher'), (req, res) => {
+    const id = Number(req.params.id);
+    const row = db.prepare('SELECT * FROM email_campaigns WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Email campaign not found.' });
+      return;
+    }
+    const recipients = db
+      .prepare('SELECT * FROM email_campaign_recipients WHERE campaign_id = ? ORDER BY id ASC')
+      .all(id) as unknown as EmailCampaignRecipientRecord[];
+    res.json({
+      item: {
+        ...hydrateCampaignRow(row),
+        recipients,
+      },
+    });
+  });
+
+  router.post('/campaigns/preview', requireRoles('Admin', 'Dispatcher'), (req, res) => {
+    const body = req.body || {};
+    const title = String(body.title || 'Client Announcement').trim();
+    const subject = String(body.subject || title).trim();
+    const bodyText = String(body.body_text || '').trim();
+    const ctaLabel = String(body.cta_label || '').trim();
+    const ctaUrl = String(body.cta_url || '').trim();
+    const customHtml =
+      typeof body.custom_html === 'string' && body.custom_html.trim()
+        ? body.custom_html
+        : null;
+    const sampleClientId = body.sample_client_id ? Number(body.sample_client_id) : null;
+
+    const sampleClient = sampleClientId
+      ? (db
+          .prepare('SELECT name, contact_person, email FROM clients WHERE id = ?')
+          .get(sampleClientId) as
+          | { name: string; contact_person: string; email: string }
+          | undefined)
+      : (db
+          .prepare('SELECT name, contact_person, email FROM clients ORDER BY id ASC LIMIT 1')
+          .get() as { name: string; contact_person: string; email: string } | undefined);
+
+    const settings = getAppSettings();
+    const tpl = getEmailTemplate('campaign');
+    const rendered = renderTemplateStrings(
+      subject || tpl.subject_template,
+      customHtml || tpl.html_template,
+      {
+        campaign_title: title || 'Client Announcement',
+        campaign_subject: subject || title || `${settings.company_name} Update`,
+        campaign_body: bodyText || 'Your broadcast message preview will appear here.',
+        cta_label: ctaLabel || 'Open Portal',
+        cta_url: ctaUrl,
+        client_name: sampleClient?.name || 'Valued Client Organization',
+        contact_name: sampleClient?.contact_person || sampleClient?.name || 'Client Contact',
+        support_email: settings.helpdesk_email,
+      },
+    );
+
+    res.json(rendered);
+  });
+
+  router.post('/campaigns/send', requireRoles('Admin', 'Dispatcher'), async (req: AuthenticatedRequest, res) => {
+    const body = req.body || {};
+    const title = String(body.title || '').trim();
+    const subject = String(body.subject || '').trim();
+    const bodyText = String(body.body_text || '').trim();
+    const ctaLabel = String(body.cta_label || '').trim();
+    const ctaUrl = String(body.cta_url || '').trim();
+    const customHtml =
+      typeof body.custom_html === 'string' && body.custom_html.trim()
+        ? body.custom_html
+        : '';
+    const audienceFilterRaw = String(body.audience_filter || 'all');
+    const audienceFilter: CampaignAudienceFilter =
+      audienceFilterRaw === 'Corporate' ||
+      audienceFilterRaw === 'Individual' ||
+      audienceFilterRaw === 'selected'
+        ? audienceFilterRaw
+        : 'all';
+    const selectedClientIds = Array.isArray(body.client_ids)
+      ? body.client_ids.map((n: unknown) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0)
+      : [];
+
+    if (!title || !subject || (!bodyText && !customHtml)) {
+      res.status(400).json({ error: 'Campaign title, email subject, and message content are required.' });
+      return;
+    }
+
+    const targets = resolveCampaignClients(audienceFilter, selectedClientIds);
+    if (targets.length === 0) {
+      res.status(400).json({ error: 'No client recipients with valid email addresses match the selected audience.' });
+      return;
+    }
+
+    const settings = getAppSettings();
+    const tpl = getEmailTemplate('campaign');
+    const effectiveHtmlTpl = customHtml || tpl.html_template;
+    const now = new Date().toISOString();
+
+    const maxRow = db
+      .prepare("SELECT campaign_code FROM email_campaigns WHERE campaign_code LIKE 'CMP-%'")
+      .all() as Array<{ campaign_code: string }>;
+    let maxNum = 1000;
+    for (const r of maxRow) {
+      const m = r.campaign_code.match(/^CMP-(\d+)$/i);
+      if (m) {
+        const n = Number(m[1]);
+        if (n > maxNum) maxNum = n;
+      }
+    }
+    const campaignCode = `CMP-${maxNum + 1}`;
+
+    const insertCampaign = db
+      .prepare(
+        `INSERT INTO email_campaigns (
+           campaign_code, title, subject, body_text, html_override, cta_label, cta_url,
+           audience_filter, recipient_client_ids_json, total_recipients, sent_count, failed_count,
+           status, created_by, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'Sent', ?, ?)`,
+      )
+      .run(
+        campaignCode,
+        title,
+        subject,
+        bodyText,
+        customHtml,
+        ctaLabel,
+        ctaUrl,
+        audienceFilter,
+        JSON.stringify(targets.map((t) => t.id)),
+        targets.length,
+        req.user!.name,
+        now,
+      );
+
+    const campaignId = Number(insertCampaign.lastInsertRowid);
+    const recipients: EmailCampaignRecipientRecord[] = [];
+    let sentCount = 0;
+    let failedCount = 0;
+
+    for (const client of targets) {
+      const rendered = renderTemplateStrings(subject, effectiveHtmlTpl, {
+        campaign_title: title,
+        campaign_subject: subject,
+        campaign_body: bodyText,
+        cta_label: ctaLabel || 'Open Portal',
+        cta_url: ctaUrl,
+        client_name: client.name,
+        contact_name: client.contact_person || client.name,
+        support_email: settings.helpdesk_email,
+      });
+
+      const dispatchRes = await dispatchTicketNotification({
+        ticketId: null,
+        ticketCode: null,
+        clientId: client.id,
+        recipientEmail: client.email,
+        recipientName: client.contact_person || client.name,
+        eventType: 'CAMPAIGN_BROADCAST',
+        subject: rendered.subject,
+        bodyText: rendered.text,
+        html: rendered.html,
+        replyTo: settings.helpdesk_email,
+      });
+
+      const failed = dispatchRes.delivery_status === 'Failed';
+      if (failed) failedCount += 1;
+      else sentCount += 1;
+
+      const sentAt = new Date().toISOString();
+      const recIns = db
+        .prepare(
+          `INSERT INTO email_campaign_recipients (
+             campaign_id, client_id, client_name, recipient_email, delivery_status, provider, error_message, sent_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          campaignId,
+          client.id,
+          client.name,
+          client.email,
+          dispatchRes.delivery_status,
+          dispatchRes.provider,
+          dispatchRes.error_message,
+          sentAt,
+        );
+
+      const recRow = db
+        .prepare('SELECT * FROM email_campaign_recipients WHERE id = ?')
+        .get(Number(recIns.lastInsertRowid)) as unknown as EmailCampaignRecipientRecord;
+      recipients.push(recRow);
+    }
+
+    const finalStatus: 'Sent' | 'Partial' | 'Failed' =
+      failedCount === 0 ? 'Sent' : sentCount > 0 ? 'Partial' : 'Failed';
+
+    db.prepare(
+      'UPDATE email_campaigns SET sent_count = ?, failed_count = ?, status = ? WHERE id = ?',
+    ).run(sentCount, failedCount, finalStatus, campaignId);
+
+    const updatedRow = db
+      .prepare('SELECT * FROM email_campaigns WHERE id = ?')
+      .get(campaignId) as Record<string, unknown>;
+
+    broadcastEvent('campaigns:updated', { campaignId });
+    res.status(201).json({
+      item: {
+        ...hydrateCampaignRow(updatedRow),
+        recipients,
+      },
+    });
+  });
+
+  router.delete('/campaigns/:id', requireRoles('Admin', 'Dispatcher'), (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT id FROM email_campaigns WHERE id = ?').get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Email campaign not found.' });
+      return;
+    }
+    db.prepare('DELETE FROM email_campaigns WHERE id = ?').run(id);
+    broadcastEvent('campaigns:updated', { campaignId: id });
+    res.json({ ok: true });
+  });
 
   router.post('/settings/reset-data', requireRoles('Admin'), (req, res) => {
     const confirmText = String(req.body?.confirm || '').trim().toUpperCase();

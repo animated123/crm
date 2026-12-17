@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   LayoutDashboard,
   LogOut,
+  Megaphone,
   Menu,
   Package,
   Settings,
@@ -31,6 +32,7 @@ import { InventoryView } from './components/InventoryView.tsx';
 import { BillingPaymentsView } from './components/BillingPaymentsView.tsx';
 import { AmcNotificationsView } from './components/AmcNotificationsView.tsx';
 import { ProjectCostTrackerView } from './components/ProjectCostTrackerView.tsx';
+import { EmailCampaignsView } from './components/EmailCampaignsView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import type {
   AmcContractRecord,
@@ -61,6 +63,7 @@ type TabKey =
   | 'inventory'
   | 'projects'
   | 'billing'
+  | 'campaigns'
   | 'amc'
   | 'settings';
 
@@ -68,6 +71,10 @@ export default function App() {
   const [user, setUser] = useState<UserAccount | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<TabKey>('overview');
+  const [settingsNavIntent, setSettingsNavIntent] = useState<{
+    subTab?: 'general' | 'users' | 'firebase' | 'resend' | 'templates';
+    templateKey?: 'campaign';
+  }>({});
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
@@ -300,6 +307,13 @@ export default function App() {
         key: 'billing',
         label: 'Quotes, Invoices & Pay',
         icon: <FileSpreadsheet className="h-4 w-4" />,
+      });
+    }
+    if (user.role === 'Admin' || user.role === 'Dispatcher') {
+      items.push({
+        key: 'campaigns',
+        label: 'Email Campaigns',
+        icon: <Megaphone className="h-4 w-4" />,
       });
     }
     items.push({
@@ -663,9 +677,24 @@ export default function App() {
                   quotes={quotes}
                   invoices={invoices}
                   payments={payments}
+                  companyName={companyName}
                   onRefreshAll={() => loadWorkspaceData(user)}
                 />
               )}
+
+              {activeTab === 'campaigns' &&
+                (user.role === 'Admin' || user.role === 'Dispatcher') && (
+                  <EmailCampaignsView
+                    user={user}
+                    clients={clients}
+                    companyName={companyName}
+                    onNavigateSettings={() => {
+                      setSettingsNavIntent({ subTab: 'templates', templateKey: 'campaign' });
+                      setActiveTab('settings');
+                    }}
+                    onRefreshAll={() => loadWorkspaceData(user)}
+                  />
+                )}
 
               {activeTab === 'amc' && (
                 <AmcNotificationsView
@@ -688,6 +717,8 @@ export default function App() {
                 <SettingsView
                   currentUser={user}
                   clients={clients}
+                  initialSubTab={settingsNavIntent.subTab}
+                  initialTemplateKey={settingsNavIntent.templateKey}
                   onSettingsUpdated={handleSettingsUpdated}
                   onUserUpdated={(updatedUser) => void handleUserChange(updatedUser)}
                   onRefreshAll={() => loadWorkspaceData(user)}

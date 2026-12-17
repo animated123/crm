@@ -48,7 +48,8 @@ export type EmailTemplateKey =
   | 'ticket_logged'
   | 'ticket_assigned'
   | 'ticket_closed'
-  | 'ticket_agent_reply';
+  | 'ticket_agent_reply'
+  | 'campaign';
 
 export interface EmailTemplateRecord {
   template_key: EmailTemplateKey;
@@ -58,6 +59,40 @@ export interface EmailTemplateRecord {
   html_template: string;
   updated_by: string;
   updated_at: string;
+}
+
+export type CampaignAudienceFilter = 'all' | 'Corporate' | 'Individual' | 'selected';
+
+export interface EmailCampaignRecipientRecord {
+  id: number;
+  campaign_id: number;
+  client_id: number | null;
+  client_name: string;
+  recipient_email: string;
+  delivery_status: 'Delivered' | 'Queued' | 'Simulated' | 'Failed';
+  provider: string;
+  error_message: string | null;
+  sent_at: string;
+}
+
+export interface EmailCampaignRecord {
+  id: number;
+  campaign_code: string;
+  title: string;
+  subject: string;
+  body_text: string;
+  html_override: string;
+  cta_label: string;
+  cta_url: string;
+  audience_filter: CampaignAudienceFilter;
+  recipient_client_ids: number[];
+  total_recipients: number;
+  sent_count: number;
+  failed_count: number;
+  status: 'Sent' | 'Partial' | 'Failed';
+  created_by: string;
+  created_at: string;
+  recipients?: EmailCampaignRecipientRecord[];
 }
 
 export interface ClientRecord {

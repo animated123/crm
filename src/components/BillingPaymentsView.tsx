@@ -1,5 +1,15 @@
-import React, { useState } from 'react';
-import { Check, CreditCard, FileText, Plus, Printer, Trash2, Webhook, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  CreditCard,
+  FileDown,
+  FileText,
+  Plus,
+  Printer,
+  Trash2,
+  Webhook,
+  X,
+} from 'lucide-react';
 import { apiFetch, formatCurrency, formatDateOnly, resolveApiUrl } from '../lib/api.ts';
 import type {
   ClientRecord,
@@ -20,6 +30,7 @@ interface BillingPaymentsViewProps {
   quotes: QuoteRecord[];
   invoices: InvoiceRecord[];
   payments: PaymentRecord[];
+  companyName?: string;
   onRefreshAll: () => Promise<void>;
 }
 
@@ -31,6 +42,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   quotes,
   invoices,
   payments,
+  companyName = 'Codexict CRM',
   onRefreshAll,
 }) => {
   const [subTab, setSubTab] = useState<'invoices' | 'quotes' | 'payments'>('invoices');
@@ -43,6 +55,46 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   const [gatewayModalInvoice, setGatewayModalInvoice] = useState<InvoiceRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [printModeHint, setPrintModeHint] = useState<'print' | 'pdf'>('print');
+  const printTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (printTimerRef.current !== null) {
+        window.clearTimeout(printTimerRef.current);
+      }
+    };
+  }, []);
+
+  function triggerPrintOrPdf(
+    kind: 'Quote' | 'Invoice',
+    data: QuoteRecord | InvoiceRecord,
+    mode: 'print' | 'pdf',
+  ) {
+    setPrintModeHint(mode);
+    setPrintDoc({ kind, data });
+
+    const docRef =
+      'invoice_number' in data ? data.invoice_number : data.quote_number;
+    const safeClient = (data.client_name || 'Client').replace(/[\\/:*?"<>|]/g, '').trim();
+    const prevTitle = document.title;
+    const exportTitle = `${docRef}${safeClient ? ` - ${safeClient}` : ''}`;
+
+    if (printTimerRef.current !== null) {
+      window.clearTimeout(printTimerRef.current);
+    }
+
+    printTimerRef.current = window.setTimeout(() => {
+      document.title = exportTitle;
+      const restore = () => {
+        document.title = prevTitle;
+        window.removeEventListener('afterprint', restore);
+      };
+      window.addEventListener('afterprint', restore);
+      window.print();
+      window.setTimeout(restore, 1500);
+    }, 120);
+  }
 
   // Document builder state
   const [docClientId, setDocClientId] = useState(clients[0] ? String(clients[0].id) : '');
@@ -244,7 +296,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Sub-navigation */}
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+      <div className="no-print flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1">
           <button
             type="button"
@@ -304,14 +356,14 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
       </div>
 
       {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
+        <div className="no-print rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
           {error}
         </div>
       )}
 
       {/* Invoices Table */}
       {subTab === 'invoices' && (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <div className="no-print overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 font-medium text-slate-500">
@@ -362,14 +414,35 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                     {formatCurrency(inv.balance_due)}
                   </td>
                   <td className="px-5 py-3 text-right align-top">
-                    <div className="inline-flex items-center gap-2">
+                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setPrintDoc({ kind: 'Invoice', data: inv })}
-                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                        onClick={() => {
+                          setPrintModeHint('print');
+                          setPrintDoc({ kind: 'Invoice', data: inv });
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                       >
                         <FileText className="h-3 w-3" />
-                        View / PDF
+                        View
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => triggerPrintOrPdf('Invoice', inv, 'print')}
+                        title="Print invoice"
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Printer className="h-3 w-3" />
+                        Print
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => triggerPrintOrPdf('Invoice', inv, 'pdf')}
+                        title="Export invoice as PDF"
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <FileDown className="h-3 w-3" />
+                        Export PDF
                       </button>
                       {inv.balance_due > 0 && canManage && (
                         <button
@@ -379,7 +452,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                             setPayAmount(String(inv.balance_due));
                             setPayRef(`TXN-${Date.now().toString().slice(-6)}`);
                           }}
-                          className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-800"
+                          className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-800 whitespace-nowrap"
                         >
                           <CreditCard className="h-3 w-3" />
                           Record Pay
@@ -389,7 +462,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleInitiateGateway(inv)}
-                          className="inline-flex items-center gap-1 rounded bg-blue-700 px-2 py-1 text-[11px] font-medium text-white hover:bg-blue-800"
+                          className="inline-flex items-center gap-1 rounded bg-blue-700 px-2 py-1 text-[11px] font-medium text-white hover:bg-blue-800 whitespace-nowrap"
                         >
                           <Webhook className="h-3 w-3" />
                           {isClient ? 'Pay Online' : 'Gateway'}
@@ -406,7 +479,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
 
       {/* Quotes Table */}
       {subTab === 'quotes' && (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <div className="no-print overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 font-medium text-slate-500">
@@ -437,19 +510,41 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                     {formatCurrency(q.total_amount)}
                   </td>
                   <td className="px-5 py-3 text-right align-top">
-                    <div className="inline-flex items-center gap-2">
+                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setPrintDoc({ kind: 'Quote', data: q })}
-                        className="rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                        onClick={() => {
+                          setPrintModeHint('print');
+                          setPrintDoc({ kind: 'Quote', data: q });
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                       >
-                        Preview / PDF
+                        <FileText className="h-3 w-3" />
+                        Preview
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => triggerPrintOrPdf('Quote', q, 'print')}
+                        title="Print quote"
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Printer className="h-3 w-3" />
+                        Print
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => triggerPrintOrPdf('Quote', q, 'pdf')}
+                        title="Export quote as PDF"
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <FileDown className="h-3 w-3" />
+                        Export PDF
                       </button>
                       {q.status === 'Draft' && canManage && (
                         <button
                           type="button"
                           onClick={() => void handleQuoteStatus(q.id, 'Sent')}
-                          className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-800"
+                          className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-800 whitespace-nowrap"
                         >
                           Mark Sent
                         </button>
@@ -458,7 +553,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleQuoteStatus(q.id, 'Approved')}
-                          className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800"
+                          className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800 whitespace-nowrap"
                         >
                           <Check className="h-3 w-3" />
                           Approve
@@ -469,7 +564,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                           type="button"
                           disabled={saving}
                           onClick={() => void handleConvertQuote(q.id)}
-                          className="rounded bg-blue-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-800"
+                          className="rounded bg-blue-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-800 whitespace-nowrap"
                         >
                           Convert to Invoice
                         </button>
@@ -485,7 +580,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
 
       {/* Payments Table */}
       {subTab === 'payments' && (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <div className="no-print overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 font-medium text-slate-500">
@@ -527,7 +622,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
 
       {/* Quote / Invoice Builder Modal */}
       {builderMode && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/45 p-4">
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/45 p-4">
           <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white">
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
               <h3 className="font-display text-base font-semibold text-slate-900">
@@ -706,7 +801,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
 
               <div className="grid grid-cols-4 gap-3">
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700">Discount ($)</label>
+                  <label className="mb-1 block font-medium text-slate-700">Discount</label>
                   <input
                     type="number"
                     min="0"
@@ -779,150 +874,207 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
       )}
 
       {/* Printable / PDF-Ready Quote & Invoice Preview Modal */}
-      {printDoc && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4">
-          <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white">
-            <div className="no-print flex items-center justify-between border-b border-slate-200 px-6 py-3.5">
-              <span className="text-xs font-medium text-slate-600">
-                Print / Save as PDF Ready Document
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  Print / PDF
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPrintDoc(null)}
-                  className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
+      {printDoc &&
+        (() => {
+          const matchedClient = clients.find((c) => c.id === printDoc.data.client_id);
+          const docNumber =
+            'invoice_number' in printDoc.data
+              ? printDoc.data.invoice_number
+              : printDoc.data.quote_number;
+          const billingAddress =
+            ('client_billing_address' in printDoc.data && printDoc.data.client_billing_address) ||
+            matchedClient?.billing_address ||
+            '';
+          const clientTaxId =
+            ('client_tax_id' in printDoc.data && printDoc.data.client_tax_id) ||
+            matchedClient?.tax_id ||
+            '';
+          const clientEmail =
+            ('client_email' in printDoc.data && printDoc.data.client_email) ||
+            matchedClient?.email ||
+            '';
 
-            <div className="space-y-6 p-8 text-xs">
-              <div className="flex items-start justify-between border-b border-slate-200 pb-5">
-                <div>
-                  <div className="font-display text-xl font-bold text-slate-900">Codexict CRM</div>
-                  <div className="mt-1 text-slate-500">
-                    ICT Infrastructure &amp; Field Engineering Services
-                  </div>
-                </div>
-                <div className="text-right">
-                  <div className="font-display text-lg font-bold uppercase text-slate-900">
-                    {printDoc.kind}
-                  </div>
-                  <div className="font-mono text-sm font-semibold text-blue-700">
-                    {'invoice_number' in printDoc.data
-                      ? printDoc.data.invoice_number
-                      : printDoc.data.quote_number}
-                  </div>
-                  <div className="mt-1 text-slate-500">Status: {printDoc.data.status}</div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-6">
-                <div>
-                  <div className="text-[11px] font-semibold uppercase text-slate-400">Bill To</div>
-                  <div className="mt-1 font-semibold text-slate-900">
-                    {printDoc.data.client_name}
-                  </div>
-                  <div className="text-slate-600">Site: {printDoc.data.site_name}</div>
-                  {'client_tax_id' in printDoc.data && printDoc.data.client_tax_id && (
-                    <div className="font-mono text-slate-500">
-                      Tax ID: {printDoc.data.client_tax_id}
-                    </div>
-                  )}
-                </div>
-                <div className="text-right font-mono tabular-nums">
-                  <div>Issued: {formatDateOnly(printDoc.data.created_at)}</div>
+          return (
+            <div className="print-sheet-wrapper fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4">
+              <div className="print-sheet-card w-full max-w-2xl rounded-xl border border-slate-200 bg-white">
+                <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-6 py-3.5">
                   <div>
-                    {'due_date' in printDoc.data
-                      ? `Due: ${formatDateOnly(printDoc.data.due_date)}`
-                      : `Valid Until: ${formatDateOnly(printDoc.data.valid_until)}`}
+                    <div className="text-xs font-medium text-slate-800">
+                      {printDoc.kind} {docNumber} &middot; Print &amp; PDF Preview
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {printModeHint === 'pdf'
+                        ? 'Choose "Save as PDF" as the printer destination to export your PDF file.'
+                        : 'Use Print for paper copies or Export PDF to save via your browser print dialog.'}
+                    </div>
                   </div>
-                  <div>Terms: {printDoc.data.payment_terms}</div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => triggerPrintOrPdf(printDoc.kind, printDoc.data, 'print')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      Print
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => triggerPrintOrPdf(printDoc.kind, printDoc.data, 'pdf')}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                    >
+                      <FileDown className="h-3.5 w-3.5" />
+                      Export PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintDoc(null)}
+                      aria-label="Close print preview"
+                      className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              <div className="font-semibold text-slate-900">{printDoc.data.title}</div>
-
-              <table className="w-full border-collapse text-left">
-                <thead>
-                  <tr className="border-y border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                    <th className="py-2 pr-3">Description</th>
-                    <th className="px-3 py-2">Type</th>
-                    <th className="px-3 py-2 text-right">Qty</th>
-                    <th className="px-3 py-2 text-right">Unit Price</th>
-                    <th className="py-2 pl-3 text-right">Line Total</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {(printDoc.data.items || []).map((li, idx) => (
-                    <tr key={idx}>
-                      <td className="py-2.5 pr-3 text-slate-800">{li.description}</td>
-                      <td className="px-3 py-2.5 text-slate-500">{li.item_type}</td>
-                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">
-                        {li.quantity}
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">
-                        {formatCurrency(li.unit_price)}
-                      </td>
-                      <td className="py-2.5 pl-3 text-right font-mono font-medium tabular-nums">
-                        {formatCurrency(li.line_total)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-
-              <div className="flex justify-end border-t border-slate-200 pt-4">
-                <div className="w-64 space-y-1.5 font-mono tabular-nums">
-                  <div className="flex justify-between text-slate-600">
-                    <span>Subtotal</span>
-                    <span>{formatCurrency(printDoc.data.subtotal)}</span>
+                <div className="print-sheet-body space-y-6 p-8 text-xs">
+                  <div className="flex items-start justify-between border-b border-slate-200 pb-5">
+                    <div>
+                      <div className="font-display text-xl font-bold text-slate-900">
+                        {companyName}
+                      </div>
+                      <div className="mt-1 text-slate-500">
+                        ICT Infrastructure &amp; Field Engineering Services
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="font-display text-lg font-bold uppercase text-slate-900">
+                        {printDoc.kind}
+                      </div>
+                      <div className="font-mono text-sm font-semibold text-blue-700">
+                        {docNumber}
+                      </div>
+                      <div className="mt-1 text-slate-500">Status: {printDoc.data.status}</div>
+                    </div>
                   </div>
-                  {printDoc.data.discount_amount > 0 && (
-                    <div className="flex justify-between text-slate-600">
-                      <span>Discount</span>
-                      <span>-{formatCurrency(printDoc.data.discount_amount)}</span>
+
+                  <div className="grid grid-cols-2 gap-6">
+                    <div className="space-y-0.5">
+                      <div className="text-[11px] font-semibold uppercase text-slate-400">
+                        Bill To
+                      </div>
+                      <div className="mt-1 font-semibold text-slate-900">
+                        {printDoc.data.client_name}
+                      </div>
+                      <div className="text-slate-600">Site: {printDoc.data.site_name}</div>
+                      {billingAddress && (
+                        <div className="text-slate-600">{billingAddress}</div>
+                      )}
+                      {clientEmail && (
+                        <div className="font-mono text-[11px] text-slate-500">{clientEmail}</div>
+                      )}
+                      {clientTaxId && (
+                        <div className="font-mono text-slate-500">Tax ID: {clientTaxId}</div>
+                      )}
+                    </div>
+                    <div className="space-y-0.5 text-right font-mono tabular-nums">
+                      <div>Issued: {formatDateOnly(printDoc.data.created_at)}</div>
+                      <div>
+                        {'due_date' in printDoc.data
+                          ? `Due: ${formatDateOnly(printDoc.data.due_date)}`
+                          : `Valid Until: ${formatDateOnly(printDoc.data.valid_until)}`}
+                      </div>
+                      <div>Terms: {printDoc.data.payment_terms}</div>
+                    </div>
+                  </div>
+
+                  <div className="font-semibold text-slate-900">{printDoc.data.title}</div>
+
+                  <table className="w-full border-collapse text-left">
+                    <thead>
+                      <tr className="border-y border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                        <th className="py-2 pr-3">Description</th>
+                        <th className="px-3 py-2">Type</th>
+                        <th className="px-3 py-2 text-right">Qty</th>
+                        <th className="px-3 py-2 text-right">Unit Price</th>
+                        <th className="py-2 pl-3 text-right">Line Total</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(printDoc.data.items || []).map((li, idx) => (
+                        <tr key={idx}>
+                          <td className="py-2.5 pr-3 text-slate-800">{li.description}</td>
+                          <td className="px-3 py-2.5 text-slate-500">{li.item_type}</td>
+                          <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                            {li.quantity}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                            {formatCurrency(li.unit_price)}
+                          </td>
+                          <td className="py-2.5 pl-3 text-right font-mono font-medium tabular-nums">
+                            {formatCurrency(li.line_total)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+
+                  <div className="flex justify-end border-t border-slate-200 pt-4">
+                    <div className="w-64 space-y-1.5 font-mono tabular-nums">
+                      <div className="flex justify-between text-slate-600">
+                        <span>Subtotal</span>
+                        <span>{formatCurrency(printDoc.data.subtotal)}</span>
+                      </div>
+                      {printDoc.data.discount_amount > 0 && (
+                        <div className="flex justify-between text-slate-600">
+                          <span>Discount</span>
+                          <span>-{formatCurrency(printDoc.data.discount_amount)}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-slate-600">
+                        <span>Tax ({printDoc.data.tax_rate}%)</span>
+                        <span>{formatCurrency(printDoc.data.tax_amount)}</span>
+                      </div>
+                      <div className="flex justify-between border-t border-slate-200 pt-1.5 text-sm font-bold text-slate-900">
+                        <span>Total</span>
+                        <span>{formatCurrency(printDoc.data.total_amount)}</span>
+                      </div>
+                      {'amount_paid' in printDoc.data && (
+                        <>
+                          <div className="flex justify-between text-emerald-700">
+                            <span>Paid</span>
+                            <span>{formatCurrency(printDoc.data.amount_paid)}</span>
+                          </div>
+                          <div className="flex justify-between font-bold text-slate-900">
+                            <span>Balance Due</span>
+                            <span>{formatCurrency(printDoc.data.balance_due)}</span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {printDoc.data.notes && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-slate-600">
+                      <div className="mb-1 text-[11px] font-semibold uppercase text-slate-400">
+                        Notes &amp; Terms
+                      </div>
+                      <div className="whitespace-pre-wrap">{printDoc.data.notes}</div>
                     </div>
                   )}
-                  <div className="flex justify-between text-slate-600">
-                    <span>Tax ({printDoc.data.tax_rate}%)</span>
-                    <span>{formatCurrency(printDoc.data.tax_amount)}</span>
+
+                  <div className="flex items-center justify-between border-t border-slate-200 pt-4 text-[11px] text-slate-500">
+                    <span>Prepared by {printDoc.data.created_by}</span>
+                    <span>Thank you for your business &middot; {companyName}</span>
                   </div>
-                  <div className="flex justify-between border-t border-slate-200 pt-1.5 text-sm font-bold text-slate-900">
-                    <span>Total</span>
-                    <span>{formatCurrency(printDoc.data.total_amount)}</span>
-                  </div>
-                  {'amount_paid' in printDoc.data && (
-                    <>
-                      <div className="flex justify-between text-emerald-700">
-                        <span>Paid</span>
-                        <span>{formatCurrency(printDoc.data.amount_paid)}</span>
-                      </div>
-                      <div className="flex justify-between font-bold text-slate-900">
-                        <span>Balance Due</span>
-                        <span>{formatCurrency(printDoc.data.balance_due)}</span>
-                      </div>
-                    </>
-                  )}
                 </div>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          );
+        })()}
 
       {/* Manual Record Payment Modal */}
       {payModalInvoice && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white">
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
               <div>
@@ -962,7 +1114,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700">Amount ($)</label>
+                  <label className="mb-1 block font-medium text-slate-700">Amount</label>
                   <input
                     type="number"
                     step="0.01"
@@ -1016,7 +1168,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
 
       {/* Server Payment Gateway & Webhook Callback Modal */}
       {gatewayModalInvoice && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white">
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
               <div>
@@ -1048,7 +1200,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700">Amount ($)</label>
+                  <label className="mb-1 block font-medium text-slate-700">Amount</label>
                   <input
                     type="number"
                     step="0.01"

@@ -34,6 +34,8 @@ import type {
 interface SettingsViewProps {
   currentUser: UserAccount;
   clients: ClientRecord[];
+  initialSubTab?: SettingsTab;
+  initialTemplateKey?: EmailTemplateKey;
   onSettingsUpdated: (settings: AppSettingsRecord) => void;
   onUserUpdated: (user: UserAccount) => void;
   onRefreshAll: () => Promise<void>;
@@ -54,11 +56,13 @@ function escapePreviewHtml(val: string): string {
 export const SettingsView: React.FC<SettingsViewProps> = ({
   currentUser,
   clients,
+  initialSubTab,
+  initialTemplateKey,
   onSettingsUpdated,
   onUserUpdated,
   onRefreshAll,
 }) => {
-  const [subTab, setSubTab] = useState<SettingsTab>('general');
+  const [subTab, setSubTab] = useState<SettingsTab>(initialSubTab || 'general');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -98,11 +102,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // HTML Email Templates state
   const [templates, setTemplates] = useState<EmailTemplateRecord[]>([]);
   const [placeholders, setPlaceholders] = useState<Array<{ key: string; label: string }>>([]);
-  const [activeTemplateKey, setActiveTemplateKey] = useState<EmailTemplateKey>('ticket_logged');
+  const [activeTemplateKey, setActiveTemplateKey] = useState<EmailTemplateKey>(
+    initialTemplateKey || 'ticket_logged',
+  );
   const [editSubject, setEditSubject] = useState('');
   const [editHtml, setEditHtml] = useState('');
   const [templateTestEmail, setTemplateTestEmail] = useState(currentUser.email);
   const htmlTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  useEffect(() => {
+    if (initialTemplateKey) setActiveTemplateKey(initialTemplateKey);
+  }, [initialTemplateKey]);
 
   const loadSettingsAndUsers = useCallback(async () => {
     setLoading(true);
@@ -497,6 +511,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       agent_name: currentUser.name,
       reply_to_email: `support+TKT-1042@${domain}`,
       support_email: supportEmail,
+      campaign_title: 'Scheduled Fiber Maintenance & Network Upgrade',
+      campaign_subject: `${companyName}: Network Maintenance & Upgrade Notice`,
+      campaign_body:
+        'We are upgrading our core routing infrastructure this Saturday between 01:00 and 04:00 EAT to improve uptime and throughput.\n\nNo action is required on your end. Our NOC engineers will monitor all client links throughout the window.',
+      cta_label: 'View Service Portal',
+      cta_url: 'https://codexict.co.ke',
     };
 
     const renderedSubject = editSubject.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_m, k) => {
@@ -1313,7 +1333,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   Client Email Notification Templates (HTML)
                 </h3>
                 <p className="mt-1 text-xs text-slate-500">
-                  Customize HTML layouts sent when tickets are logged, assigned (CC&apos;ing the technician), closed, or replied to by support staff.
+                  Customize HTML layouts sent when tickets are logged, assigned (CC&apos;ing the technician), closed, replied to by staff, or broadcast via Email Campaigns.
                 </p>
               </div>
               {activeTemplate && (
