@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import PaystackPop from '@paystack/inline-js';
 import {
   Check,
+  CheckCircle2,
   CreditCard,
   ExternalLink,
   FileDown,
@@ -65,6 +66,15 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   } | null>(null);
   const [payModalInvoice, setPayModalInvoice] = useState<InvoiceRecord | null>(null);
   const [paystackModalInvoice, setPaystackModalInvoice] = useState<InvoiceRecord | null>(null);
+  const [manualMpesaInvoice, setManualMpesaInvoice] = useState<InvoiceRecord | null>(null);
+  const [manualMpesaCode, setManualMpesaCode] = useState('');
+  const [manualMpesaAmount, setManualMpesaAmount] = useState('');
+  const [manualMpesaPhone, setManualMpesaPhone] = useState('');
+  const [manualMpesaPendingTxId, setManualMpesaPendingTxId] = useState<number | null>(null);
+  const [manualMpesaNotes, setManualMpesaNotes] = useState('');
+  const [manualMpesaBusy, setManualMpesaBusy] = useState(false);
+  const [manualMpesaError, setManualMpesaError] = useState<string | null>(null);
+  const [localSuccess, setLocalSuccess] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [printModeHint, setPrintModeHint] = useState<'print' | 'pdf'>('print');
@@ -493,6 +503,60 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
     }
   }
 
+  function openManualMpesaModal(inv: InvoiceRecord, pendingTx?: PaystackTransactionRecord) {
+    const client = clients.find((c) => c.id === inv.client_id);
+    const invoicePendingList = paystackTxs.filter(
+      (tx) => tx.invoice_id === inv.id && tx.status === 'Pending',
+    );
+    const chosenPending = pendingTx || invoicePendingList[0] || null;
+    setManualMpesaInvoice(inv);
+    setManualMpesaPendingTxId(chosenPending ? chosenPending.id : null);
+    setManualMpesaAmount(String(chosenPending ? chosenPending.amount : inv.balance_due));
+    setManualMpesaCode('');
+    setManualMpesaPhone(client?.phone || '');
+    setManualMpesaNotes('');
+    setManualMpesaError(null);
+    void loadPaystackData();
+  }
+
+  async function handleSubmitManualMpesaVerify(e: React.FormEvent) {
+    e.preventDefault();
+    if (!manualMpesaInvoice) return;
+    setManualMpesaBusy(true);
+    setManualMpesaError(null);
+    try {
+      const res = await apiFetch<{
+        alreadySettled: boolean;
+        matchedPending: boolean;
+        payment: PaymentRecord;
+        invoice: InvoiceRecord;
+      }>('/payments/mpesa/manual-verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          invoice_id: manualMpesaInvoice.id,
+          mpesa_code: manualMpesaCode.trim().toUpperCase(),
+          amount: Number(manualMpesaAmount),
+          phone: manualMpesaPhone.trim(),
+          pending_transaction_id: manualMpesaPendingTxId,
+          notes: manualMpesaNotes.trim(),
+        }),
+      });
+      await Promise.all([loadPaystackData(), onRefreshAll()]);
+      setLocalSuccess(
+        res.alreadySettled
+          ? `M-Pesa code ${manualMpesaCode.trim().toUpperCase()} was already verified on ${manualMpesaInvoice.invoice_number}.`
+          : `Verified M-Pesa deposit ${res.payment.reference} (${formatCurrency(res.payment.amount)}) on ${manualMpesaInvoice.invoice_number}.${res.matchedPending ? ' Pending M-Pesa deposit matched and settled.' : ''}`,
+      );
+      setManualMpesaInvoice(null);
+    } catch (err) {
+      setManualMpesaError(
+        err instanceof Error ? err.message : 'Unable to verify M-Pesa confirmation code.',
+      );
+    } finally {
+      setManualMpesaBusy(false);
+    }
+  }
+
   const builderSites = sites.filter((s) => String(s.client_id) === docClientId);
   const builderSubtotal = docItems.reduce((s, it) => s + it.quantity * it.unit_price, 0);
   const builderTaxable = Math.max(0, builderSubtotal - Number(docDiscount || 0));
@@ -581,6 +645,19 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
               <X className="h-3.5 w-3.5" />
             </button>
           )}
+        </div>
+      )}
+
+      {localSuccess && (
+        <div className="no-print flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">
+          <span>{localSuccess}</span>
+          <button
+            type="button"
+            onClick={() => setLocalSuccess(null)}
+            className="rounded p-0.5 hover:bg-black/5"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -674,18 +751,28 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                         Export PDF
                       </button>
                       {inv.balance_due > 0 && canManage && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPayModalInvoice(inv);
-                            setPayAmount(String(inv.balance_due));
-                            setPayRef(`TXN-${Date.now().toString().slice(-6)}`);
-                          }}
-                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                        >
-                          <CreditCard className="h-3 w-3" />
-                          Record Pay
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayModalInvoice(inv);
+                              setPayAmount(String(inv.balance_due));
+                              setPayRef(`TXN-${Date.now().toString().slice(-6)}`);
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                          >
+                            <CreditCard className="h-3 w-3" />
+                            Record Pay
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openManualMpesaModal(inv)}
+                            className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            Verify M-Pesa
+                          </button>
+                        </>
                       )}
                       {inv.balance_due > 0 && (
                         <button
@@ -940,17 +1027,32 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                       </td>
                       <td className="px-5 py-3 text-right">
                         {tx.status === 'Pending' ? (
-                          <button
-                            type="button"
-                            disabled={verifyingRef === tx.reference}
-                            onClick={() => void handleVerifyPaystackRef(tx.reference)}
-                            className="inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
-                          >
-                            <RefreshCw
-                              className={`h-3 w-3 ${verifyingRef === tx.reference ? 'animate-spin' : ''}`}
-                            />
-                            {verifyingRef === tx.reference ? 'Verifying...' : 'Verify'}
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              disabled={verifyingRef === tx.reference}
+                              onClick={() => void handleVerifyPaystackRef(tx.reference)}
+                              className="inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <RefreshCw
+                                className={`h-3 w-3 ${verifyingRef === tx.reference ? 'animate-spin' : ''}`}
+                              />
+                              {verifyingRef === tx.reference ? 'Verifying...' : 'Verify'}
+                            </button>
+                            {canManage && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const matchedInv = invoices.find((i) => i.id === tx.invoice_id);
+                                  if (matchedInv) openManualMpesaModal(matchedInv, tx);
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                              >
+                                <CheckCircle2 className="h-3 w-3" />
+                                Match Code
+                              </button>
+                            )}
+                          </div>
                         ) : (
                           <span className="text-[11px] text-slate-400">
                             {tx.payment_id ? 'Settled' : '—'}
@@ -1494,29 +1596,53 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
 
                   {printDoc.kind === 'Invoice' &&
                     invoiceData &&
-                    invoiceData.balance_due > 0 && (
-                      <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-3">
-                        <div>
-                          <div className="font-semibold text-emerald-950">
-                            Pay Invoice via M-Pesa
+                    invoiceData.balance_due > 0 && (() => {
+                      const pendingMpesaCount = paystackTxs.filter(
+                        (tx) => tx.invoice_id === invoiceData.id && tx.status === 'Pending',
+                      ).length;
+                      return (
+                        <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-3">
+                          <div>
+                            <div className="font-semibold text-emerald-950">
+                              Pay Invoice via M-Pesa
+                            </div>
+                            <div className="text-[11px] text-emerald-800">
+                              Send an instant M-Pesa STK prompt or match a confirmation code to settle{' '}
+                              {formatCurrency(invoiceData.balance_due)}.
+                              {pendingMpesaCount > 0 && (
+                                <span className="ml-1 font-semibold text-amber-800">
+                                  ({pendingMpesaCount} pending M-Pesa deposit
+                                  {pendingMpesaCount > 1 ? 's' : ''})
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-emerald-800">
-                            Send an instant M-Pesa STK prompt to settle {formatCurrency(invoiceData.balance_due)}.
+                          <div className="flex flex-wrap items-center gap-2">
+                            {canManage && (
+                              <button
+                                type="button"
+                                onClick={() => openManualMpesaModal(invoiceData)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 whitespace-nowrap"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Verify M-Pesa Code
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPrintDoc(null);
+                                openPaystackModal(invoiceData, 'mpesa');
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+                            >
+                              <Smartphone className="h-3.5 w-3.5" />
+                              Pay Now
+                            </button>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPrintDoc(null);
-                            openPaystackModal(invoiceData, 'mpesa');
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
-                        >
-                          <Smartphone className="h-3.5 w-3.5" />
-                          Pay Now
-                        </button>
-                      </div>
-                    )}
+                      );
+                    })()}
 
                   {printDoc.kind === 'Invoice' && (
                     <div className="rounded-lg border border-slate-200 overflow-hidden">
@@ -2000,26 +2126,44 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                     </div>
                   )}
 
-                  <div className="flex justify-end gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setPaystackModalInvoice(null)}
-                      className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      Close
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={
-                        psBusy ||
-                        !paystackStatus?.configured ||
-                        paystackStatus.currency !== 'KES'
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
-                    >
-                      <Smartphone className="h-3.5 w-3.5" />
-                      {psBusy ? 'Sending STK Prompt...' : 'Send M-Pesa STK Prompt'}
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                    {canManage ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const inv = paystackModalInvoice;
+                          setPaystackModalInvoice(null);
+                          openManualMpesaModal(inv);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800 hover:underline"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Match M-Pesa code manually
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPaystackModalInvoice(null)}
+                        className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Close
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={
+                          psBusy ||
+                          !paystackStatus?.configured ||
+                          paystackStatus.currency !== 'KES'
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+                      >
+                        <Smartphone className="h-3.5 w-3.5" />
+                        {psBusy ? 'Sending STK Prompt...' : 'Send M-Pesa STK Prompt'}
+                      </button>
+                    </div>
                   </div>
                 </form>
               )}
@@ -2027,6 +2171,188 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Staff Manual M-Pesa Transaction Code Verification Dialog */}
+      {manualMpesaInvoice && (() => {
+        const pendingForInvoice = paystackTxs.filter(
+          (tx) => tx.invoice_id === manualMpesaInvoice.id && tx.status === 'Pending',
+        );
+        return (
+          <div className="no-print fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4">
+            <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white">
+              <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="font-display text-base font-semibold text-slate-900">
+                      Verify M-Pesa Confirmation Code
+                    </h3>
+                    <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-800">
+                      Staff Match
+                    </span>
+                  </div>
+                  <p className="mt-0.5 font-mono text-xs text-slate-500">
+                    {manualMpesaInvoice.invoice_number} &middot; {manualMpesaInvoice.client_name} &middot; Balance{' '}
+                    {formatCurrency(manualMpesaInvoice.balance_due)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setManualMpesaInvoice(null)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSubmitManualMpesaVerify} className="space-y-4 p-6 text-xs">
+                {manualMpesaError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
+                    {manualMpesaError}
+                  </div>
+                )}
+
+                {pendingForInvoice.length > 0 && (
+                  <div className="space-y-2">
+                    <label className="block font-medium text-slate-700">
+                      Pending M-Pesa Deposits on {manualMpesaInvoice.invoice_number} ({pendingForInvoice.length})
+                    </label>
+                    <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/70 p-2">
+                      {pendingForInvoice.map((tx) => {
+                        const selected = manualMpesaPendingTxId === tx.id;
+                        return (
+                          <button
+                            key={tx.id}
+                            type="button"
+                            onClick={() => {
+                              setManualMpesaPendingTxId(tx.id);
+                              setManualMpesaAmount(String(tx.amount));
+                            }}
+                            className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left transition-colors ${
+                              selected
+                                ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <div>
+                              <div className="font-mono font-semibold">{tx.reference}</div>
+                              <div className="text-[11px] text-slate-500">
+                                {tx.channel} &middot; {formatTimestamp(tx.created_at)}
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <div className="font-mono font-semibold text-slate-900">
+                                {tx.currency} {Number(tx.amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </div>
+                              <div className="text-[10px] font-semibold text-amber-700">
+                                Pending
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setManualMpesaPendingTxId(null);
+                          setManualMpesaAmount(String(manualMpesaInvoice.balance_due));
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left transition-colors ${
+                          manualMpesaPendingTxId === null
+                            ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="font-medium">Direct M-Pesa / Paybill Deposit (unlisted)</span>
+                        <span className="font-mono text-[11px]">
+                          {formatCurrency(manualMpesaInvoice.balance_due)}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block font-medium text-slate-700">
+                      M-Pesa Confirmation Code
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={6}
+                      maxLength={64}
+                      value={manualMpesaCode}
+                      onChange={(e) => setManualMpesaCode(e.target.value.toUpperCase())}
+                      placeholder="e.g. SJK84L2M9P"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium text-slate-700">
+                      Verified Amount ({paystackStatus?.currency || 'KES'})
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="1"
+                      max={manualMpesaInvoice.balance_due}
+                      required
+                      value={manualMpesaAmount}
+                      onChange={(e) => setManualMpesaAmount(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block font-medium text-slate-700">
+                      Sender M-Pesa Phone (optional)
+                    </label>
+                    <input
+                      type="tel"
+                      value={manualMpesaPhone}
+                      onChange={(e) => setManualMpesaPhone(e.target.value)}
+                      placeholder="0712345678"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium text-slate-700">
+                      Verification Notes (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={manualMpesaNotes}
+                      onChange={(e) => setManualMpesaNotes(e.target.value)}
+                      placeholder="Matched against M-Pesa SMS"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setManualMpesaInvoice(null)}
+                    className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={manualMpesaBusy}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {manualMpesaBusy ? 'Verifying...' : 'Verify & Match Deposit'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

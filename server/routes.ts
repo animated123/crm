@@ -47,6 +47,7 @@ import {
   listPaystackTransactions,
   recordPaymentAndUpdateInvoice,
   verifyAndSettlePaystackTransaction,
+  verifyManualMpesaDeposit,
   verifyPaymentWebhookSignature,
 } from './services/paymentService.ts';
 import {
@@ -2235,6 +2236,193 @@ export function createApiRouter(): Router {
   });
 
   router.post(
+    '/stock/bulk',
+    requireRoles('Admin', 'Dispatcher'),
+    (req: AuthenticatedRequest, res) => {
+      const { items, duplicate_mode } = (req.body || {}) as {
+        items?: unknown[];
+        duplicate_mode?: string;
+      };
+
+      if (!Array.isArray(items) || items.length === 0) {
+        res.status(400).json({ error: 'Provide at least one stock item to import.' });
+        return;
+      }
+      if (items.length > 500) {
+        res.status(400).json({ error: 'Bulk import is limited to 500 rows per batch.' });
+        return;
+      }
+
+      const mode: 'skip' | 'restock' = duplicate_mode === 'restock' ? 'restock' : 'skip';
+
+      type NormalizedBulkRow = {
+        sku: string;
+        name: string;
+        category: string;
+        unit: string;
+        unit_cost: number;
+        selling_price: number;
+        qty_on_hand: number;
+        reorder_level: number;
+        serial_tracked: number;
+        supplier_name: string;
+        location_bin: string;
+      };
+
+      const normalizedRows: NormalizedBulkRow[] = [];
+      for (let idx = 0; idx < items.length; idx++) {
+        const raw = (items[idx] || {}) as Record<string, unknown>;
+        const rowNum = idx + 1;
+        const sku = String(raw.sku ?? '').trim().toUpperCase();
+        const name = String(raw.name ?? '').trim();
+        const category = String(raw.category ?? '').trim() || 'General';
+        const unit = String(raw.unit ?? '').trim() || 'unit';
+        const unitCost = Number(raw.unit_cost ?? 0);
+        const sellingPrice = Number(raw.selling_price ?? 0);
+        const qtyOnHand = Number(raw.qty_on_hand ?? 0);
+        const reorderLevel = Number(raw.reorder_level ?? 3);
+        const supplierName = String(raw.supplier_name ?? '').trim().slice(0, 150);
+        const locationBin = String(raw.location_bin ?? '').trim().slice(0, 80);
+        const serialRaw = raw.serial_tracked;
+        const serialTracked =
+          serialRaw === true ||
+          serialRaw === 1 ||
+          String(serialRaw ?? '')
+            .trim()
+            .toLowerCase() === 'true' ||
+          String(serialRaw ?? '')
+            .trim()
+            .toLowerCase() === 'yes' ||
+          String(serialRaw ?? '').trim() === '1'
+            ? 1
+            : 0;
+
+        if (!sku || sku.length > 64) {
+          res.status(400).json({ error: `Row ${rowNum}: SKU is required (max 64 characters).` });
+          return;
+        }
+        if (!name || name.length > 200) {
+          res.status(400).json({ error: `Row ${rowNum}: Item name is required (max 200 characters).` });
+          return;
+        }
+        if (!Number.isFinite(unitCost) || unitCost < 0) {
+          res.status(400).json({ error: `Row ${rowNum}: Unit cost must be a non-negative number.` });
+          return;
+        }
+        if (!Number.isFinite(sellingPrice) || sellingPrice < 0) {
+          res.status(400).json({ error: `Row ${rowNum}: Selling price must be a non-negative number.` });
+          return;
+        }
+        if (!Number.isInteger(qtyOnHand) || qtyOnHand < 0) {
+          res.status(400).json({ error: `Row ${rowNum}: Quantity must be a non-negative whole number.` });
+          return;
+        }
+        if (!Number.isInteger(reorderLevel) || reorderLevel < 0) {
+          res.status(400).json({ error: `Row ${rowNum}: Reorder level must be a non-negative whole number.` });
+          return;
+        }
+
+        normalizedRows.push({
+          sku,
+          name,
+          category: category.slice(0, 100),
+          unit: unit.slice(0, 40),
+          unit_cost: unitCost,
+          selling_price: sellingPrice,
+          qty_on_hand: qtyOnHand,
+          reorder_level: reorderLevel,
+          serial_tracked: serialTracked,
+          supplier_name: supplierName,
+          location_bin: locationBin,
+        });
+      }
+
+      const now = new Date().toISOString();
+      try {
+        const result = runInTransaction(() => {
+          const findStmt = db.prepare('SELECT id FROM stock_items WHERE UPPER(sku) = ?');
+          const insertStmt = db.prepare(
+            `INSERT INTO stock_items (sku, name, category, unit, unit_cost, selling_price, qty_on_hand, qty_reserved, reorder_level, serial_tracked, supplier_name, location_bin, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+          );
+          const restockStmt = db.prepare(
+            'UPDATE stock_items SET qty_on_hand = qty_on_hand + ? WHERE id = ?',
+          );
+          const moveStmt = db.prepare(
+            `INSERT INTO stock_movements (stock_item_id, movement_type, quantity, reference_type, reference_id, serial_batch_notes, performed_by, notes, created_at)
+             VALUES (?, 'Stock In', ?, 'Bulk Import', ?, '', ?, ?, ?)`,
+          );
+
+          let createdCount = 0;
+          let updatedCount = 0;
+          let skippedCount = 0;
+
+          for (const row of normalizedRows) {
+            const existing = findStmt.get(row.sku) as { id: number } | undefined;
+            if (existing) {
+              if (mode === 'restock' && row.qty_on_hand > 0) {
+                restockStmt.run(row.qty_on_hand, existing.id);
+                moveStmt.run(
+                  existing.id,
+                  row.qty_on_hand,
+                  'BULK-RESTOCK',
+                  req.user!.name,
+                  `Bulk import restock (${row.sku})`,
+                  now,
+                );
+                updatedCount++;
+              } else {
+                skippedCount++;
+              }
+              continue;
+            }
+
+            const ins = insertStmt.run(
+              row.sku,
+              row.name,
+              row.category,
+              row.unit,
+              row.unit_cost,
+              row.selling_price,
+              row.qty_on_hand,
+              row.reorder_level,
+              row.serial_tracked,
+              row.supplier_name,
+              row.location_bin,
+              now,
+            );
+            const itemId = Number(ins.lastInsertRowid);
+            if (row.qty_on_hand > 0) {
+              moveStmt.run(
+                itemId,
+                row.qty_on_hand,
+                'BULK-OPENING',
+                req.user!.name,
+                'Initial stock via bulk import',
+                now,
+              );
+            }
+            createdCount++;
+          }
+
+          return {
+            ok: true,
+            created_count: createdCount,
+            updated_count: updatedCount,
+            skipped_count: skippedCount,
+            total_processed: normalizedRows.length,
+          };
+        });
+
+        broadcastEvent('stock:updated', { action: 'bulk_import' });
+        res.status(201).json(result);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Bulk stock import failed.' });
+      }
+    },
+  );
+
+  router.post(
     '/stock/:id/move',
     requireRoles('Admin', 'Dispatcher', 'Technician'),
     (req: AuthenticatedRequest, res) => {
@@ -2966,6 +3154,47 @@ export function createApiRouter(): Router {
       });
     }
   });
+
+  router.post(
+    '/payments/mpesa/manual-verify',
+    requireRoles('Admin', 'Dispatcher'),
+    (req: AuthenticatedRequest, res) => {
+      const invoiceId = Number(req.body?.invoice_id);
+      const mpesaCode = String(req.body?.mpesa_code || '').trim();
+      const amount =
+        req.body?.amount !== undefined && req.body?.amount !== ''
+          ? Number(req.body.amount)
+          : undefined;
+      const phone = req.body?.phone ? String(req.body.phone).trim() : undefined;
+      const pendingTransactionId = req.body?.pending_transaction_id
+        ? Number(req.body.pending_transaction_id)
+        : null;
+      const notes = req.body?.notes ? String(req.body.notes).trim() : '';
+
+      if (!Number.isFinite(invoiceId) || invoiceId <= 0 || !mpesaCode) {
+        res.status(400).json({ error: 'Invoice and M-Pesa confirmation code are required.' });
+        return;
+      }
+
+      try {
+        const result = verifyManualMpesaDeposit({
+          invoiceId,
+          mpesaCode,
+          amount,
+          phone,
+          pendingTransactionId,
+          notes,
+          actorName: req.user!.name,
+        });
+        res.status(result.alreadySettled ? 200 : 201).json(result);
+      } catch (err) {
+        const statusCode = (err as { statusCode?: number }).statusCode || 400;
+        res.status(statusCode).json({
+          error: err instanceof Error ? err.message : 'Unable to verify M-Pesa confirmation code.',
+        });
+      }
+    },
+  );
 
   // ── Tickets, Jobcards, Parts & Timeline ────────────────────────────────────
   router.get('/tickets', (req: AuthenticatedRequest, res) => {

@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
   FileText,
+  Maximize2,
+  Minimize2,
   Pencil,
   Plus,
   Printer,
@@ -81,6 +84,7 @@ export const ProjectCostTrackerView: React.FC<ProjectCostTrackerViewProps> = ({
   const [selectedProjectId, setSelectedProjectId] = useState<number | null>(
     projects[0]?.id ?? null,
   );
+  const [fullPageMode, setFullPageMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | ProjectStatus>('All');
   const [costCategoryFilter, setCostCategoryFilter] = useState<'All' | ProjectCostCategory>('All');
@@ -471,6 +475,7 @@ export const ProjectCostTrackerView: React.FC<ProjectCostTrackerViewProps> = ({
     try {
       await apiFetch(`/projects/${project.id}`, { method: 'DELETE' });
       setSelectedProjectId(null);
+      setFullPageMode(false);
       await onRefreshAll();
       setFeedback({ type: 'ok', text: `Deleted project ${project.project_code}.` });
     } catch (err) {
@@ -611,68 +616,151 @@ export const ProjectCostTrackerView: React.FC<ProjectCostTrackerViewProps> = ({
       ? Number(bQty || 0) * Number(bUnitCost || 0)
       : 0;
 
+  const isFullPage = fullPageMode && Boolean(selectedProject);
+
   return (
     <div className="space-y-6">
-      {/* Top 4-column hairline KPI strip */}
-      <div className="no-print grid grid-cols-1 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4">
-        <div className="p-5">
-          <div className="text-xs font-medium text-slate-500">Tracked Projects</div>
-          <div className="mt-2 flex items-baseline gap-3">
-            <span className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-              {portfolioStats.activeCount}
-            </span>
-            <span className="text-xs text-slate-500 tabular-nums">
-              active · {portfolioStats.totalCount} total
-            </span>
-          </div>
+      {isFullPage && selectedProject ? (
+        <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3">
+          <button
+            type="button"
+            onClick={() => setFullPageMode(false)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to All Projects
+          </button>
+          <span className="font-mono text-xs text-slate-500">
+            {selectedProject.project_code} · {selectedProject.title}
+          </span>
         </div>
+      ) : (
+        <>
+          {/* Top 4-column hairline KPI strip */}
+          <div className="no-print grid grid-cols-1 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4">
+            <div className="p-5">
+              <div className="text-xs font-medium text-slate-500">Tracked Projects</div>
+              <div className="mt-2 flex items-baseline gap-3">
+                <span className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+                  {portfolioStats.activeCount}
+                </span>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  active · {portfolioStats.totalCount} total
+                </span>
+              </div>
+            </div>
 
-        <div className="p-5">
-          <div className="text-xs font-medium text-slate-500">Planned Cost Budget</div>
-          <div className="mt-2 flex items-baseline gap-3">
-            <span className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-              {formatCurrency(portfolioStats.totalBudget)}
-            </span>
-            <span className="text-xs text-slate-500 tabular-nums">
-              {portfolioStats.avgUtil.toFixed(1)}% utilized
-            </span>
+            <div className="p-5">
+              <div className="text-xs font-medium text-slate-500">Planned Cost Budget</div>
+              <div className="mt-2 flex items-baseline gap-3">
+                <span className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+                  {formatCurrency(portfolioStats.totalBudget)}
+                </span>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  {portfolioStats.avgUtil.toFixed(1)}% utilized
+                </span>
+              </div>
+            </div>
+
+            <div className="p-5">
+              <div className="text-xs font-medium text-slate-500">Actual Spend Logged</div>
+              <div className="mt-2 flex items-baseline gap-3">
+                <span className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+                  {formatCurrency(portfolioStats.totalActual)}
+                </span>
+                <span
+                  className={`text-xs tabular-nums ${
+                    portfolioStats.overBudgetCount > 0 ? 'text-red-600 font-medium' : 'text-slate-500'
+                  }`}
+                >
+                  {portfolioStats.overBudgetCount} over budget
+                </span>
+              </div>
+            </div>
+
+            <div className="p-5">
+              <div className="text-xs font-medium text-slate-500">Projected Gross Margin</div>
+              <div className="mt-2 flex items-baseline gap-3">
+                <span
+                  className={`font-mono text-2xl font-semibold tabular-nums ${
+                    portfolioStats.totalMargin >= 0 ? 'text-emerald-700' : 'text-red-600'
+                  }`}
+                >
+                  {formatCurrency(portfolioStats.totalMargin)}
+                </span>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  {portfolioStats.marginPct.toFixed(1)}% of {formatCurrency(portfolioStats.totalContract)}
+                </span>
+              </div>
+            </div>
           </div>
-        </div>
 
-        <div className="p-5">
-          <div className="text-xs font-medium text-slate-500">Actual Spend Logged</div>
-          <div className="mt-2 flex items-baseline gap-3">
-            <span className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
-              {formatCurrency(portfolioStats.totalActual)}
-            </span>
-            <span
-              className={`text-xs tabular-nums ${
-                portfolioStats.overBudgetCount > 0 ? 'text-red-600 font-medium' : 'text-slate-500'
+          {feedback && (
+            <div
+              className={`no-print flex items-center justify-between rounded-xl border px-4 py-3 text-xs ${
+                feedback.type === 'ok'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-red-200 bg-red-50 text-red-700'
               }`}
             >
-              {portfolioStats.overBudgetCount} over budget
-            </span>
-          </div>
-        </div>
+              <span>{feedback.text}</span>
+              <button
+                type="button"
+                onClick={() => setFeedback(null)}
+                className="ml-3 text-current opacity-70 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
 
-        <div className="p-5">
-          <div className="text-xs font-medium text-slate-500">Projected Gross Margin</div>
-          <div className="mt-2 flex items-baseline gap-3">
-            <span
-              className={`font-mono text-2xl font-semibold tabular-nums ${
-                portfolioStats.totalMargin >= 0 ? 'text-emerald-700' : 'text-red-600'
-              }`}
-            >
-              {formatCurrency(portfolioStats.totalMargin)}
-            </span>
-            <span className="text-xs text-slate-500 tabular-nums">
-              {portfolioStats.marginPct.toFixed(1)}% of {formatCurrency(portfolioStats.totalContract)}
-            </span>
-          </div>
-        </div>
-      </div>
+          {/* Workspace Filter & Action Toolbar */}
+          <div className="no-print flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search code, project, client or site..."
+                  className="w-64 rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none"
+                />
+              </div>
 
-      {feedback && (
+              <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
+                {(['All', 'Planning', 'In Progress', 'On Hold', 'Completed'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setStatusFilter(st)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      statusFilter === st
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {canManage && (
+              <button
+                type="button"
+                onClick={openNewProjectModal}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New Project
+              </button>
+            )}
+          </div>
+        </>
+      )}
+
+      {isFullPage && feedback && (
         <div
           className={`no-print flex items-center justify-between rounded-xl border px-4 py-3 text-xs ${
             feedback.type === 'ok'
@@ -691,60 +779,17 @@ export const ProjectCostTrackerView: React.FC<ProjectCostTrackerViewProps> = ({
         </div>
       )}
 
-      {/* Workspace Filter & Action Toolbar */}
-      <div className="no-print flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search code, project, client or site..."
-              className="w-64 rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
-            {(['All', 'Planning', 'In Progress', 'On Hold', 'Completed'] as const).map((st) => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setStatusFilter(st)}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  statusFilter === st
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {st}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {canManage && (
-          <button
-            type="button"
-            onClick={openNewProjectModal}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            New Project
-          </button>
-        )}
-      </div>
-
       {/* Main Split Workspace */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         {/* Left: Projects Directory */}
+        {!isFullPage && (
         <section className="no-print rounded-xl border border-slate-200 bg-white xl:col-span-5">
           <div className="border-b border-slate-200 px-5 py-4">
             <h2 className="font-display text-sm font-semibold text-slate-900">
               Field &amp; Infrastructure Projects
             </h2>
             <p className="text-xs text-slate-500">
-              Select a project to inspect cost breakdown and margin ledger
+              Select to preview · Double-click to open full page
             </p>
           </div>
 
@@ -784,6 +829,11 @@ export const ProjectCostTrackerView: React.FC<ProjectCostTrackerViewProps> = ({
                     key={project.id}
                     type="button"
                     onClick={() => setSelectedProjectId(project.id)}
+                    onDoubleClick={() => {
+                      setSelectedProjectId(project.id);
+                      setFullPageMode(true);
+                    }}
+                    title="Click to preview · Double-click to open full page"
                     className={`w-full px-5 py-4 text-left transition-colors ${
                       isSelected ? 'bg-slate-50' : 'bg-white hover:bg-slate-50/70'
                     }`}
@@ -860,9 +910,14 @@ export const ProjectCostTrackerView: React.FC<ProjectCostTrackerViewProps> = ({
             </div>
           )}
         </section>
+        )}
 
         {/* Right: Selected Project Financial & Cost Ledger */}
-        <section className="rounded-xl border border-slate-200 bg-white xl:col-span-7">
+        <section
+          className={`rounded-xl border border-slate-200 bg-white ${
+            isFullPage ? 'xl:col-span-12' : 'xl:col-span-7'
+          }`}
+        >
           {!selectedProject ? (
             <div className="p-10 text-center">
               <h3 className="font-display text-sm font-semibold text-slate-900">
@@ -926,6 +981,23 @@ export const ProjectCostTrackerView: React.FC<ProjectCostTrackerViewProps> = ({
                   </div>
 
                   <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setFullPageMode((v) => !v)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      {isFullPage ? (
+                        <>
+                          <Minimize2 className="h-3.5 w-3.5" />
+                          Split View
+                        </>
+                      ) : (
+                        <>
+                          <Maximize2 className="h-3.5 w-3.5" />
+                          Full Page
+                        </>
+                      )}
+                    </button>
                     {canManage && (
                       <select
                         value={selectedProject.status}

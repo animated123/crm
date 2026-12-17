@@ -1,5 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, HardDrive, MapPin, Pencil, Plus, Trash2, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  Building2,
+  HardDrive,
+  MapPin,
+  Maximize2,
+  Minimize2,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { apiFetch, formatCurrency, formatDateOnly } from '../lib/api.ts';
 import type {
   AmcContractRecord,
@@ -39,6 +50,7 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
     invoices: InvoiceRecord[];
   } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [fullPageMode, setFullPageMode] = useState(false);
 
   // Modals
   const [clientModal, setClientModal] = useState(false);
@@ -90,6 +102,7 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
     if (clients.length === 0) {
       setSelectedClientId(null);
       setProfile(null);
+      setFullPageMode(false);
       return;
     }
     if (!selectedClientId || !clients.some((c) => c.id === selectedClientId)) {
@@ -248,64 +261,93 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
     );
   });
 
+  const isFullPage = fullPageMode && Boolean(selectedClientId);
+
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Left Directory */}
-      <div className="rounded-xl border border-slate-200 bg-white lg:col-span-4">
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5">
-          <h2 className="font-display text-sm font-semibold text-slate-900">
-            Clients ({filteredClients.length})
-          </h2>
-          {canEdit && (
-            <button
-              type="button"
-              onClick={openNewClientModal}
-              className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Client
-            </button>
-          )}
-        </div>
-        <div className="border-b border-slate-200 p-3">
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search name, code, contact..."
-            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
-          />
-        </div>
-        <div className="divide-y divide-slate-100">
-          {filteredClients.map((c) => {
-            const active = selectedClientId === c.id;
-            return (
+      {!isFullPage && (
+        <div className="rounded-xl border border-slate-200 bg-white lg:col-span-4">
+          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-900">
+                Clients ({filteredClients.length})
+              </h2>
+              <p className="text-[11px] text-slate-400">Double-click a client for full page</p>
+            </div>
+            {canEdit && (
               <button
-                key={c.id}
                 type="button"
-                onClick={() => setSelectedClientId(c.id)}
-                className={`block w-full px-4 py-3.5 text-left transition-colors ${
-                  active ? 'bg-blue-50/70' : 'hover:bg-slate-50'
-                }`}
+                onClick={openNewClientModal}
+                className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-semibold text-slate-900">{c.name}</span>
-                  <span className="font-mono text-[11px] text-slate-500">{c.client_code}</span>
-                </div>
-                <div className="mt-1 text-xs text-slate-600">
-                  {c.type} · {c.contact_person}
-                </div>
-                <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
-                  {c.site_count ?? 0} sites · {c.asset_count ?? 0} assets · {c.open_ticket_count ?? 0} open tickets
-                </div>
+                <Plus className="h-3.5 w-3.5" />
+                Add Client
               </button>
-            );
-          })}
+            )}
+          </div>
+          <div className="border-b border-slate-200 p-3">
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name, code, contact..."
+              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
+            />
+          </div>
+          <div className="divide-y divide-slate-100">
+            {filteredClients.map((c) => {
+              const active = selectedClientId === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setSelectedClientId(c.id)}
+                  onDoubleClick={() => {
+                    setSelectedClientId(c.id);
+                    setFullPageMode(true);
+                  }}
+                  title="Click to preview · Double-click to open full page"
+                  className={`block w-full px-4 py-3.5 text-left transition-colors ${
+                    active ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-xs font-semibold text-slate-900">{c.name}</span>
+                    <span className="font-mono text-[11px] text-slate-500">{c.client_code}</span>
+                  </div>
+                  <div className="mt-1 text-xs text-slate-600">
+                    {c.type} · {c.contact_person}
+                  </div>
+                  <div className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                    {c.site_count ?? 0} sites · {c.asset_count ?? 0} assets · {c.open_ticket_count ?? 0} open tickets
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Right Client Workspace */}
-      <div className="space-y-6 lg:col-span-8">
+      <div className={`space-y-6 ${isFullPage ? 'lg:col-span-12' : 'lg:col-span-8'}`}>
+        {isFullPage && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3">
+            <button
+              type="button"
+              onClick={() => setFullPageMode(false)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to Clients List
+            </button>
+            {profile && (
+              <span className="font-mono text-xs text-slate-500">
+                {profile.client.client_code} · {profile.client.name}
+              </span>
+            )}
+          </div>
+        )}
         {loading || !profile ? (
           <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
             Select a client to inspect sites, asset registry, and linked records.
@@ -343,29 +385,48 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
                       </div>
                     )}
                   </div>
-                  {canEdit && (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openEditClientModal(profile.client)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                      >
-                        <Pencil className="h-3 w-3" />
-                        Edit Client
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setClientActionError('');
-                          setDeleteConfirmClient(profile.client);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-red-700 hover:bg-red-50 whitespace-nowrap"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        Delete
-                      </button>
-                    </div>
-                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFullPageMode((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      {isFullPage ? (
+                        <>
+                          <Minimize2 className="h-3 w-3" />
+                          Split View
+                        </>
+                      ) : (
+                        <>
+                          <Maximize2 className="h-3 w-3" />
+                          Full Page
+                        </>
+                      )}
+                    </button>
+                    {canEdit && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEditClientModal(profile.client)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          Edit Client
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setClientActionError('');
+                            setDeleteConfirmClient(profile.client);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-red-700 hover:bg-red-50 whitespace-nowrap"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
             </section>

@@ -809,3 +809,200 @@ export function createGatewayPaymentSession(invoiceId: number, channel: string) 
     webhookEndpoint: paystack.webhook_url,
   };
 }
+
+export function verifyManualMpesaDeposit(input: {
+  invoiceId: number;
+  mpesaCode: string;
+  amount?: number;
+  phone?: string;
+  pendingTransactionId?: number | null;
+  notes?: string;
+  actorName: string;
+}): {
+  alreadySettled: boolean;
+  matchedPending: boolean;
+  payment: PaymentRecord;
+  invoice: InvoiceRecord;
+} {
+  const mpesaCode = String(input.mpesaCode || '')
+    .trim()
+    .toUpperCase();
+  if (!/^[A-Z0-9._-]{6,64}$/.test(mpesaCode)) {
+    throw new Error(
+      'Enter a valid M-Pesa confirmation code (6–64 letters or numbers, e.g. SJK84L2M9P).',
+    );
+  }
+
+  const rawPhone = String(input.phone || '').trim();
+  const normalizedPhone = rawPhone ? normalizeKenyanMpesaPhone(rawPhone) : '';
+  const extraNotes = String(input.notes || '').trim();
+
+  const outcome = runInTransaction(() => {
+    const invoice = db
+      .prepare(
+        `SELECT i.*, c.email as client_email
+         FROM invoices i
+         JOIN clients c ON c.id = i.client_id
+         WHERE i.id = ?`,
+      )
+      .get(input.invoiceId) as unknown as (InvoiceRecord & { client_email: string }) | undefined;
+
+    if (!invoice) {
+      const err = new Error('Invoice not found.') as Error & { statusCode?: number };
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const existingPayment = db
+      .prepare(
+        `SELECT p.*, i.invoice_number, c.name as client_name
+         FROM payments p
+         JOIN invoices i ON i.id = p.invoice_id
+         JOIN clients c ON c.id = p.client_id
+         WHERE UPPER(p.reference) = ?
+         LIMIT 1`,
+      )
+      .get(mpesaCode) as unknown as PaymentRecord | undefined;
+
+    if (existingPayment) {
+      if (existingPayment.invoice_id !== invoice.id) {
+        const err = new Error(
+          `M-Pesa confirmation code ${mpesaCode} is already matched to invoice ${existingPayment.invoice_number || `#${existingPayment.invoice_id}`}.`,
+        ) as Error & { statusCode?: number };
+        err.statusCode = 409;
+        throw err;
+      }
+      return {
+        alreadySettled: true,
+        matchedPending: false,
+        payment: existingPayment,
+        invoice,
+      };
+    }
+
+    if (invoice.balance_due <= 0) {
+      throw new Error('Invoice is already fully paid.');
+    }
+
+    let pendingTx: PaystackTransactionRecord | undefined;
+    if (input.pendingTransactionId) {
+      pendingTx = db
+        .prepare('SELECT * FROM payment_transactions WHERE id = ? LIMIT 1')
+        .get(Number(input.pendingTransactionId)) as unknown as
+        | PaystackTransactionRecord
+        | undefined;
+      if (!pendingTx || pendingTx.invoice_id !== invoice.id) {
+        throw new Error('Selected pending M-Pesa deposit does not belong to this invoice.');
+      }
+      if (pendingTx.status !== 'Pending') {
+        throw new Error('Selected M-Pesa transaction is no longer pending.');
+      }
+    } else {
+      pendingTx = db
+        .prepare(
+          `SELECT * FROM payment_transactions
+           WHERE invoice_id = ? AND UPPER(reference) = ? AND status = 'Pending'
+           LIMIT 1`,
+        )
+        .get(invoice.id, mpesaCode) as unknown as PaystackTransactionRecord | undefined;
+    }
+
+    const settings = getAppSettings();
+    const depositAmount =
+      input.amount !== undefined && Number.isFinite(Number(input.amount))
+        ? Number(Number(input.amount).toFixed(2))
+        : pendingTx
+          ? Number(pendingTx.amount.toFixed(2))
+          : Number(invoice.balance_due.toFixed(2));
+
+    if (
+      !Number.isFinite(depositAmount) ||
+      depositAmount <= 0 ||
+      depositAmount > Number((invoice.balance_due + 0.01).toFixed(2))
+    ) {
+      throw new Error(
+        `Verified deposit amount must be greater than 0 and cannot exceed the balance due (${invoice.balance_due.toFixed(2)}).`,
+      );
+    }
+
+    const noteParts = [
+      `Verified M-Pesa code ${mpesaCode}`,
+      normalizedPhone ? `from ${normalizedPhone}` : '',
+      pendingTx ? `(matched pending ${pendingTx.reference})` : '',
+      extraNotes ? `· ${extraNotes}` : '',
+    ].filter(Boolean);
+
+    const settled = insertPaymentAndUpdateInvoiceInTx({
+      invoiceId: invoice.id,
+      method: 'Mobile Money',
+      reference: mpesaCode,
+      amount: depositAmount,
+      notes: noteParts.join(' '),
+      recordedBy: input.actorName,
+    });
+
+    const now = new Date().toISOString();
+    const gatewayResponse = `Manually verified M-Pesa code ${mpesaCode}${normalizedPhone ? ` (${normalizedPhone})` : ''}`;
+
+    if (pendingTx) {
+      db.prepare(
+        `UPDATE payment_transactions
+         SET status = 'Success', gateway_response = ?, paid_at = ?, payment_id = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(gatewayResponse, now, settled.payment.id, now, pendingTx.id);
+    } else {
+      const existingTxByCode = db
+        .prepare('SELECT id FROM payment_transactions WHERE UPPER(reference) = ? LIMIT 1')
+        .get(mpesaCode) as { id: number } | undefined;
+
+      if (existingTxByCode) {
+        db.prepare(
+          `UPDATE payment_transactions
+           SET status = 'Success', gateway_response = ?, paid_at = ?, payment_id = ?, updated_at = ?
+           WHERE id = ?`,
+        ).run(gatewayResponse, now, settled.payment.id, now, existingTxByCode.id);
+      } else {
+        db.prepare(
+          `INSERT INTO payment_transactions (reference, provider, invoice_id, client_id, amount, currency, channel, customer_email, access_code, authorization_url, status, gateway_response, paid_at, payment_id, created_by, created_at, updated_at)
+           VALUES (?, 'mpesa_manual', ?, ?, ?, ?, 'Mobile Money', ?, '', '', 'Success', ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          mpesaCode,
+          settled.invoice.id,
+          settled.invoice.client_id,
+          depositAmount,
+          settings.default_currency || 'KES',
+          invoice.client_email || '',
+          gatewayResponse,
+          now,
+          settled.payment.id,
+          input.actorName,
+          now,
+          now,
+        );
+      }
+    }
+
+    return {
+      alreadySettled: false,
+      matchedPending: Boolean(pendingTx),
+      payment: settled.payment,
+      invoice: settled.invoice,
+    };
+  });
+
+  if (!outcome.alreadySettled) {
+    broadcastEvent(
+      'payment:recorded',
+      {
+        paymentId: outcome.payment.id,
+        invoiceId: outcome.invoice.id,
+        status: outcome.invoice.status,
+        balanceDue: outcome.invoice.balance_due,
+      },
+      outcome.invoice.client_id,
+    );
+  }
+
+  return outcome;
+}
+

@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Camera,
   CheckSquare,
   Clock,
   Download,
   Lock,
   Mail,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   Package,
   Paperclip,
   Plus,
@@ -81,6 +84,13 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
   );
   const [search, setSearch] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [fullPageMode, setFullPageMode] = useState(false);
+
+  useEffect(() => {
+    if (!selectedTicketId) {
+      setFullPageMode(false);
+    }
+  }, [selectedTicketId]);
 
   // Selected Ticket Full Detail State
   const [detailLoading, setDetailLoading] = useState(false);
@@ -411,89 +421,110 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
     (a) => !newSiteId || a.site_id === Number(newSiteId),
   );
 
+  const isFullPage = fullPageMode && Boolean(selectedTicketId);
+
   return (
     <div className="space-y-5">
-      {/* Toolbar */}
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1">
-            <button
-              type="button"
-              onClick={() => setSubTab('tickets')}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                subTab === 'tickets'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Tickets Queue ({tickets.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('jobcards')}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                subTab === 'jobcards'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Field Jobcards ({jobcards.length})
-            </button>
-          </div>
-
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1">
-            {(['all', ...(user.role === 'Technician' ? (['mine'] as const) : []), 'active', 'overdue', 'completed'] as const).map(
-              (f) => (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => setFilterMode(f)}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
-                    filterMode === f
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {f === 'mine' ? 'Assigned to Me' : f}
-                </button>
-              ),
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search ticket, client, site..."
-            className="w-56 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-          />
+      {/* Toolbar or Full-Page Back Bar */}
+      {isFullPage ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3">
           <button
             type="button"
-            onClick={() => {
-              const firstClient =
-                user.role === 'Client' && user.client_id
-                  ? String(user.client_id)
-                  : clients[0]
-                    ? String(clients[0].id)
-                    : '';
-              setNewClientId(firstClient);
-              const firstSite = sites.find((s) => String(s.client_id) === firstClient);
-              setNewSiteId(firstSite ? String(firstSite.id) : '');
-              setNewAssetId('');
-              setCreateOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+            onClick={() => setFullPageMode(false)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
-            <Plus className="h-3.5 w-3.5" />
-            {isClient ? 'Request Support' : 'New Ticket'}
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to {subTab === 'tickets' ? 'Tickets Queue' : 'Field Jobcards'}
           </button>
+          {detailData && (
+            <span className="font-mono text-xs text-slate-500">
+              {detailData.ticket.ticket_code || detailData.ticket.ticket_number} · {detailData.ticket.title}
+            </span>
+          )}
         </div>
-      </div>
+      ) : (
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setSubTab('tickets')}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  subTab === 'tickets'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Tickets Queue ({tickets.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('jobcards')}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  subTab === 'jobcards'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Field Jobcards ({jobcards.length})
+              </button>
+            </div>
+
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1">
+              {(['all', ...(user.role === 'Technician' ? (['mine'] as const) : []), 'active', 'overdue', 'completed'] as const).map(
+                (f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setFilterMode(f)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
+                      filterMode === f
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {f === 'mine' ? 'Assigned to Me' : f}
+                  </button>
+                ),
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search ticket, client, site..."
+              className="w-56 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const firstClient =
+                  user.role === 'Client' && user.client_id
+                    ? String(user.client_id)
+                    : clients[0]
+                      ? String(clients[0].id)
+                      : '';
+                setNewClientId(firstClient);
+                const firstSite = sites.find((s) => String(s.client_id) === firstClient);
+                setNewSiteId(firstSite ? String(firstSite.id) : '');
+                setNewAssetId('');
+                setCreateOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {isClient ? 'Request Support' : 'New Ticket'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Split: List + Inspector */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {!isFullPage && (
         <div
           className={`rounded-xl border border-slate-200 bg-white ${
             selectedTicketId ? 'lg:col-span-5' : 'lg:col-span-12'
@@ -526,6 +557,11 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                         <tr
                           key={t.id}
                           onClick={() => onSelectTicketId(t.id)}
+                          onDoubleClick={() => {
+                            onSelectTicketId(t.id);
+                            setFullPageMode(true);
+                          }}
+                          title="Click to inspect · Double-click to open full page"
                           className={`cursor-pointer transition-colors ${
                             active ? 'bg-blue-50/60' : 'hover:bg-slate-50'
                           }`}
@@ -600,6 +636,11 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                       <tr
                         key={j.id}
                         onClick={() => onSelectTicketId(j.ticket_id)}
+                        onDoubleClick={() => {
+                          onSelectTicketId(j.ticket_id);
+                          setFullPageMode(true);
+                        }}
+                        title="Click to inspect · Double-click to open full page"
                         className={`cursor-pointer transition-colors ${
                           active ? 'bg-blue-50/60' : 'hover:bg-slate-50'
                         }`}
@@ -647,10 +688,15 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
             </div>
           )}
         </div>
+        )}
 
         {/* Selected Ticket & Jobcard Inspector */}
         {selectedTicketId && (
-          <div className="rounded-xl border border-slate-200 bg-white lg:col-span-7">
+          <div
+            className={`rounded-xl border border-slate-200 bg-white ${
+              isFullPage ? 'lg:col-span-12' : 'lg:col-span-7'
+            }`}
+          >
             {detailLoading || !detailData ? (
               <div className="p-8 text-center text-xs text-slate-500">
                 Loading ticket, jobcard, and notification history...
@@ -710,14 +756,37 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                       )}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onSelectTicketId(null)}
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                    aria-label="Close inspector"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setFullPageMode((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                      title={isFullPage ? 'Return to split view' : 'Open full page'}
+                    >
+                      {isFullPage ? (
+                        <>
+                          <Minimize2 className="h-3 w-3" />
+                          Split View
+                        </>
+                      ) : (
+                        <>
+                          <Maximize2 className="h-3 w-3" />
+                          Full Page
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFullPageMode(false);
+                        onSelectTicketId(null);
+                      }}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      aria-label="Close inspector"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
 
                 {/* SLA & Dispatch Controls */}
