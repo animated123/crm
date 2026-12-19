@@ -10,6 +10,7 @@ import {
   Plus,
   Printer,
   RefreshCw,
+  Search,
   ShieldCheck,
   Smartphone,
   Trash2,
@@ -139,6 +140,9 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
       line_total: 250,
     },
   ]);
+  const [itemSearchQuery, setItemSearchQuery] = useState('');
+  const [itemSearchOpen, setItemSearchOpen] = useState(false);
+  const [activeRowSuggestIdx, setActiveRowSuggestIdx] = useState<number | null>(null);
 
   // Payment form state
   const [payMethod, setPayMethod] = useState<
@@ -191,6 +195,9 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
     setDocSiteId(firstSite ? String(firstSite.id) : '');
     setDocTitle('');
     setDocDiscount('0');
+    setItemSearchQuery('');
+    setItemSearchOpen(false);
+    setActiveRowSuggestIdx(null);
     setDocItems([
       {
         stock_item_id: null,
@@ -213,6 +220,50 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
         return merged;
       }),
     );
+  }
+
+  function filterStockSuggestions(query: string): StockItemRecord[] {
+    const q = query.trim().toLowerCase();
+    const matches = q
+      ? stockItems.filter((s) =>
+          `${s.sku} ${s.name} ${s.category} ${s.supplier_name}`.toLowerCase().includes(q),
+        )
+      : stockItems;
+    return matches.slice(0, 8);
+  }
+
+  function addStockSuggestionItem(sku: StockItemRecord) {
+    setDocItems((prev) => [
+      ...prev,
+      {
+        stock_item_id: sku.id,
+        item_type: 'Stock',
+        description: sku.name,
+        quantity: 1,
+        unit_price: sku.selling_price,
+        line_total: sku.selling_price,
+      },
+    ]);
+    setItemSearchQuery('');
+    setItemSearchOpen(false);
+  }
+
+  function addCustomSearchItem(description: string) {
+    const text = description.trim();
+    if (!text) return;
+    setDocItems((prev) => [
+      ...prev,
+      {
+        stock_item_id: null,
+        item_type: 'Service',
+        description: text,
+        quantity: 1,
+        unit_price: 0,
+        line_total: 0,
+      },
+    ]);
+    setItemSearchQuery('');
+    setItemSearchOpen(false);
   }
 
   async function handleSaveDocument(e: React.FormEvent) {
@@ -1129,121 +1180,258 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                 />
               </div>
 
-              {/* Line Items */}
+              {/* Line Items + Stock Search Bar */}
               <div>
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="font-semibold text-slate-800">Line Items</span>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const firstStock = stockItems[0];
-                        setDocItems((p) => [
-                          ...p,
-                          {
-                            stock_item_id: firstStock ? firstStock.id : null,
-                            item_type: 'Stock',
-                            description: firstStock ? firstStock.name : 'Hardware SKU',
-                            quantity: 1,
-                            unit_price: firstStock ? firstStock.selling_price : 100,
-                            line_total: firstStock ? firstStock.selling_price : 100,
-                          },
-                        ]);
-                      }}
-                      className="text-blue-700 hover:underline"
-                    >
-                      + Add Stock SKU
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDocItems((p) => [
-                          ...p,
-                          {
-                            stock_item_id: null,
-                            item_type: 'Service',
-                            description: 'On-Site Labor & Configuration',
-                            quantity: 1,
-                            unit_price: 150,
-                            line_total: 150,
-                          },
-                        ])
-                      }
-                      className="text-blue-700 hover:underline"
-                    >
-                      + Add Custom Service
-                    </button>
-                  </div>
+                  <span className="font-semibold text-slate-800">Line Items ({docItems.length})</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDocItems((p) => [
+                        ...p,
+                        {
+                          stock_item_id: null,
+                          item_type: 'Service',
+                          description: 'On-Site Labor & Configuration',
+                          quantity: 1,
+                          unit_price: 150,
+                          line_total: 150,
+                        },
+                      ])
+                    }
+                    className="text-blue-700 hover:underline"
+                  >
+                    + Add Custom Service
+                  </button>
                 </div>
-                <div className="space-y-2">
-                  {docItems.map((it, idx) => (
-                    <div
-                      key={idx}
-                      className="grid grid-cols-12 items-center gap-2 rounded-lg border border-slate-200 p-2"
-                    >
-                      {it.item_type === 'Stock' ? (
-                        <select
-                          value={it.stock_item_id || ''}
-                          onChange={(e) => {
-                            const sku = stockItems.find((s) => s.id === Number(e.target.value));
-                            if (sku) {
-                              updateLineItem(idx, {
-                                stock_item_id: sku.id,
-                                description: sku.name,
-                                unit_price: sku.selling_price,
-                              });
-                            }
-                          }}
-                          className="col-span-5 rounded border border-slate-300 px-2 py-1.5"
-                        >
-                          {stockItems.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.sku} — {s.name}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          required
-                          value={it.description}
-                          onChange={(e) => updateLineItem(idx, { description: e.target.value })}
-                          className="col-span-5 rounded border border-slate-300 px-2 py-1.5"
-                        />
-                      )}
-                      <input
-                        type="number"
-                        min="1"
-                        step="1"
-                        value={it.quantity}
-                        onChange={(e) =>
-                          updateLineItem(idx, { quantity: Math.max(1, Number(e.target.value)) })
+
+                {/* Searchable Add-Item Bar with Bottom Stock Suggestions */}
+                <div className="relative mb-3">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={itemSearchQuery}
+                      onFocus={() => setItemSearchOpen(true)}
+                      onBlur={() => {
+                        window.setTimeout(() => setItemSearchOpen(false), 160);
+                      }}
+                      onChange={(e) => {
+                        setItemSearchQuery(e.target.value);
+                        setItemSearchOpen(true);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const matches = filterStockSuggestions(itemSearchQuery);
+                          if (matches.length > 0 && itemSearchQuery.trim()) {
+                            addStockSuggestionItem(matches[0]);
+                          } else if (itemSearchQuery.trim()) {
+                            addCustomSearchItem(itemSearchQuery);
+                          }
+                        } else if (e.key === 'Escape') {
+                          setItemSearchOpen(false);
                         }
-                        className="col-span-2 rounded border border-slate-300 px-2 py-1.5 font-mono"
-                      />
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={it.unit_price}
-                        onChange={(e) =>
-                          updateLineItem(idx, { unit_price: Math.max(0, Number(e.target.value)) })
-                        }
-                        className="col-span-2 rounded border border-slate-300 px-2 py-1.5 font-mono"
-                      />
-                      <div className="col-span-2 text-right font-mono font-medium tabular-nums">
-                        {formatCurrency(it.quantity * it.unit_price)}
-                      </div>
+                      }}
+                      placeholder="Search stock by SKU or name, or write a custom item..."
+                      className="w-full rounded-lg border border-slate-300 bg-slate-50/70 py-2 pl-9 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+                    />
+                    {itemSearchQuery && (
                       <button
                         type="button"
-                        onClick={() =>
-                          setDocItems((p) => (p.length > 1 ? p.filter((_, i) => i !== idx) : p))
-                        }
-                        className="col-span-1 flex justify-end text-slate-400 hover:text-red-600"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setItemSearchQuery('');
+                          setItemSearchOpen(true);
+                        }}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                        aria-label="Clear item search"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <X className="h-3.5 w-3.5" />
                       </button>
+                    )}
+                  </div>
+
+                  {itemSearchOpen && (
+                    <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-60 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+                      <div className="border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-500">
+                        Stock Suggestions ({filterStockSuggestions(itemSearchQuery).length})
+                      </div>
+                      {filterStockSuggestions(itemSearchQuery).length === 0 ? (
+                        <div className="px-3 py-3 text-[11px] text-slate-500">
+                          {stockItems.length === 0
+                            ? 'No stock items in inventory yet.'
+                            : `No stock SKU matches "${itemSearchQuery}".`}
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-slate-100">
+                          {filterStockSuggestions(itemSearchQuery).map((s) => {
+                            const avail = s.qty_on_hand - s.qty_reserved;
+                            return (
+                              <button
+                                key={s.id}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  addStockSuggestionItem(s);
+                                }}
+                                className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left transition-colors hover:bg-blue-50/70"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-mono text-[11px] font-semibold text-blue-700">
+                                      {s.sku}
+                                    </span>
+                                    <span className="truncate font-medium text-slate-900">
+                                      {s.name}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">
+                                    {s.category} · Avail: {avail} {s.unit}
+                                  </div>
+                                </div>
+                                <div className="shrink-0 font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                                  {formatCurrency(s.selling_price)}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {itemSearchQuery.trim() && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            addCustomSearchItem(itemSearchQuery);
+                          }}
+                          className="flex w-full items-center justify-between border-t border-slate-200 bg-slate-50/80 px-3 py-2 text-left text-xs font-medium text-blue-700 hover:bg-blue-50"
+                        >
+                          <span>+ Add &ldquo;{itemSearchQuery.trim()}&rdquo; as custom item</span>
+                          <span className="text-[11px] text-slate-500">Custom</span>
+                        </button>
+                      )}
                     </div>
-                  ))}
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  {docItems.map((it, idx) => {
+                    const rowSuggestions =
+                      activeRowSuggestIdx === idx ? filterStockSuggestions(it.description) : [];
+                    const linkedSku =
+                      it.stock_item_id != null
+                        ? stockItems.find((s) => s.id === it.stock_item_id)
+                        : undefined;
+                    return (
+                      <div
+                        key={idx}
+                        className="grid grid-cols-12 items-start gap-2 rounded-lg border border-slate-200 p-2"
+                      >
+                        <div className="relative col-span-5">
+                          <input
+                            required
+                            value={it.description}
+                            onFocus={() => setActiveRowSuggestIdx(idx)}
+                            onBlur={() => {
+                              window.setTimeout(() => {
+                                setActiveRowSuggestIdx((curr) => (curr === idx ? null : curr));
+                              }, 160);
+                            }}
+                            onChange={(e) => {
+                              const nextDesc = e.target.value;
+                              const stillLinked =
+                                linkedSku && linkedSku.name === nextDesc ? it.stock_item_id : null;
+                              updateLineItem(idx, {
+                                description: nextDesc,
+                                stock_item_id: stillLinked,
+                                item_type: stillLinked ? 'Stock' : 'Service',
+                              });
+                              setActiveRowSuggestIdx(idx);
+                            }}
+                            placeholder="Write item or search stock..."
+                            className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
+                          />
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-500">
+                            {linkedSku ? (
+                              <span className="font-mono text-emerald-700">
+                                Stock: {linkedSku.sku} ({linkedSku.qty_on_hand - linkedSku.qty_reserved} avail)
+                              </span>
+                            ) : (
+                              <span>Custom / Service line</span>
+                            )}
+                          </div>
+
+                          {activeRowSuggestIdx === idx && rowSuggestions.length > 0 && (
+                            <div className="absolute left-0 right-0 top-9 z-30 max-h-48 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+                              <div className="border-b border-slate-100 bg-slate-50 px-2.5 py-1 text-[10px] font-medium text-slate-500">
+                                Stock Matches
+                              </div>
+                              {rowSuggestions.map((s) => (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    updateLineItem(idx, {
+                                      stock_item_id: s.id,
+                                      item_type: 'Stock',
+                                      description: s.name,
+                                      unit_price: s.selling_price,
+                                    });
+                                    setActiveRowSuggestIdx(null);
+                                  }}
+                                  className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] hover:bg-blue-50/70"
+                                >
+                                  <span className="truncate">
+                                    <span className="font-mono font-semibold text-blue-700">
+                                      {s.sku}
+                                    </span>{' '}
+                                    — {s.name}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-slate-700 tabular-nums">
+                                    {formatCurrency(s.selling_price)}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={it.quantity}
+                          onChange={(e) =>
+                            updateLineItem(idx, { quantity: Math.max(1, Number(e.target.value)) })
+                          }
+                          className="col-span-2 rounded border border-slate-300 px-2 py-1.5 font-mono"
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={it.unit_price}
+                          onChange={(e) =>
+                            updateLineItem(idx, { unit_price: Math.max(0, Number(e.target.value)) })
+                          }
+                          className="col-span-2 rounded border border-slate-300 px-2 py-1.5 font-mono"
+                        />
+                        <div className="col-span-2 pt-1.5 text-right font-mono font-medium tabular-nums">
+                          {formatCurrency(it.quantity * it.unit_price)}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDocItems((p) => (p.length > 1 ? p.filter((_, i) => i !== idx) : p))
+                          }
+                          className="col-span-1 flex justify-end pt-2 text-slate-400 hover:text-red-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
