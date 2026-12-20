@@ -19,7 +19,7 @@ export interface RecordPaymentInput {
   recordedBy: string;
 }
 
-function insertPaymentAndUpdateInvoiceInTx(input: RecordPaymentInput): {
+export function insertPaymentAndUpdateInvoiceInTx(input: RecordPaymentInput): {
   payment: PaymentRecord;
   invoice: InvoiceRecord;
 } {

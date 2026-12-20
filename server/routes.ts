@@ -44,6 +44,7 @@ import {
   getPaystackConfigStatus,
   handlePaystackWebhookEvent,
   initializePaystackTransaction,
+  insertPaymentAndUpdateInvoiceInTx,
   listPaystackTransactions,
   recordPaymentAndUpdateInvoice,
   verifyAndSettlePaystackTransaction,
@@ -2971,6 +2972,343 @@ export function createApiRouter(): Router {
 
     broadcastEvent('invoice:updated', { action: 'created' }, Number(client_id));
     res.status(201).json({ item: created });
+  });
+
+  router.post('/sales', requireRoles('Admin', 'Dispatcher'), (req: AuthenticatedRequest, res) => {
+    const {
+      customer_mode,
+      client_id,
+      site_id,
+      walkin_name,
+      walkin_phone,
+      walkin_email,
+      title,
+      discount_amount,
+      tax_rate,
+      notes,
+      deduct_stock,
+      items,
+      payment,
+    } = (req.body || {}) as {
+      customer_mode?: 'walkin' | 'existing';
+      client_id?: number;
+      site_id?: number;
+      walkin_name?: string;
+      walkin_phone?: string;
+      walkin_email?: string;
+      title?: string;
+      discount_amount?: number;
+      tax_rate?: number;
+      notes?: string;
+      deduct_stock?: boolean;
+      items?: CommercialLineItem[];
+      payment?: {
+        record_now?: boolean;
+        method?: 'Cash' | 'Mobile Money' | 'Card Gateway' | 'Bank Transfer';
+        reference?: string;
+        amount?: number;
+      };
+    };
+
+    if (!Array.isArray(items) || items.length === 0) {
+      res.status(400).json({ error: 'Add at least one item to complete a direct sale.' });
+      return;
+    }
+    if (items.length > 100) {
+      res.status(400).json({ error: 'Direct sale is limited to 100 line items.' });
+      return;
+    }
+
+    const parsedItems: Array<{
+      stock_item_id: number | null;
+      item_type: 'Stock' | 'Service';
+      description: string;
+      quantity: number;
+      unit_price: number;
+      line_total: number;
+    }> = [];
+
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const desc = String(it?.description || '').trim();
+      const qty = Number(it?.quantity ?? 0);
+      const price = Number(it?.unit_price ?? 0);
+      const stockId = it?.stock_item_id ? Number(it.stock_item_id) : null;
+
+      if (!desc || desc.length > 250) {
+        res.status(400).json({ error: `Line item ${i + 1}: description is required.` });
+        return;
+      }
+      if (!Number.isFinite(qty) || qty <= 0) {
+        res.status(400).json({ error: `Line item ${i + 1}: quantity must be greater than zero.` });
+        return;
+      }
+      if (!Number.isFinite(price) || price < 0) {
+        res.status(400).json({ error: `Line item ${i + 1}: unit price must be zero or greater.` });
+        return;
+      }
+
+      parsedItems.push({
+        stock_item_id: stockId && Number.isInteger(stockId) && stockId > 0 ? stockId : null,
+        item_type: stockId ? 'Stock' : it?.item_type === 'Stock' ? 'Stock' : 'Service',
+        description: desc,
+        quantity: qty,
+        unit_price: price,
+        line_total: Number((qty * price).toFixed(2)),
+      });
+    }
+
+    const subtotal = Number(parsedItems.reduce((s, it) => s + it.line_total, 0).toFixed(2));
+    const discount = Number(discount_amount ?? 0);
+    const rate = Number(tax_rate ?? 16);
+    if (!Number.isFinite(discount) || discount < 0) {
+      res.status(400).json({ error: 'Discount must be zero or greater.' });
+      return;
+    }
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      res.status(400).json({ error: 'Tax rate must be between 0 and 100.' });
+      return;
+    }
+
+    const taxable = Math.max(0, subtotal - discount);
+    const taxAmount = Number(((taxable * rate) / 100).toFixed(2));
+    const totalAmount = Number((taxable + taxAmount).toFixed(2));
+
+    const mode: 'walkin' | 'existing' = customer_mode === 'existing' ? 'existing' : 'walkin';
+    const recordNow = Boolean(payment?.record_now);
+    const payMethod = payment?.method || 'Cash';
+    const ALLOWED_METHODS = new Set(['Cash', 'Mobile Money', 'Card Gateway', 'Bank Transfer']);
+    if (recordNow && !ALLOWED_METHODS.has(payMethod)) {
+      res.status(400).json({ error: 'Invalid payment method selected.' });
+      return;
+    }
+    const payAmount = recordNow ? Number(payment?.amount ?? totalAmount) : 0;
+    if (recordNow && (!Number.isFinite(payAmount) || payAmount <= 0)) {
+      res.status(400).json({ error: 'Payment amount must be greater than zero.' });
+      return;
+    }
+
+    const cleanWalkinName = String(walkin_name || '').trim().slice(0, 120);
+    const cleanWalkinPhone = String(walkin_phone || '').trim().slice(0, 40);
+    const cleanWalkinEmail = String(walkin_email || '').trim().slice(0, 150);
+    const shouldDeductStock = deduct_stock !== false;
+    const now = new Date().toISOString();
+    const today = now.slice(0, 10);
+
+    try {
+      const outcome = runInTransaction(() => {
+        let resolvedClientId: number;
+        let resolvedSiteId: number;
+        let createdWalkinClient = false;
+
+        if (mode === 'existing') {
+          if (!client_id || !site_id) {
+            throw new Error('Select an existing client and site.');
+          }
+          const siteRow = db
+            .prepare('SELECT id, client_id FROM sites WHERE id = ?')
+            .get(Number(site_id)) as { id: number; client_id: number } | undefined;
+          if (!siteRow || siteRow.client_id !== Number(client_id)) {
+            throw new Error('Selected site does not belong to the chosen client.');
+          }
+          resolvedClientId = Number(client_id);
+          resolvedSiteId = Number(site_id);
+        } else {
+          let walkinClient = db
+            .prepare("SELECT id FROM clients WHERE client_code = 'WALK-IN' LIMIT 1")
+            .get() as { id: number } | undefined;
+          if (!walkinClient) {
+            const insClient = db
+              .prepare(
+                `INSERT INTO clients (client_code, type, name, contact_person, email, phone, tax_id, billing_address, payment_terms, notes, created_at)
+                 VALUES ('WALK-IN', 'Individual', 'Walk-In / Direct Sales', 'Counter Sales', 'sales@codexict.co.ke', 'N/A', '', 'Point of Sale / Counter', 'Due on Receipt', 'System account for direct counter and walk-in sales.', ?)`,
+              )
+              .run(now);
+            walkinClient = { id: Number(insClient.lastInsertRowid) };
+            createdWalkinClient = true;
+          }
+          let walkinSite = db
+            .prepare('SELECT id FROM sites WHERE client_id = ? ORDER BY id ASC LIMIT 1')
+            .get(walkinClient.id) as { id: number } | undefined;
+          if (!walkinSite) {
+            const insSite = db
+              .prepare(
+                `INSERT INTO sites (client_id, name, branch_code, address, city, site_contact, site_phone, access_notes, created_at)
+                 VALUES (?, 'Direct Sale Counter', 'POS-01', 'Point of Sale / Counter', 'Nairobi', 'Counter Desk', '', '', ?)`,
+              )
+              .run(walkinClient.id, now);
+            walkinSite = { id: Number(insSite.lastInsertRowid) };
+          }
+          resolvedClientId = walkinClient.id;
+          resolvedSiteId = walkinSite.id;
+        }
+
+        const invoiceNumber = getNextSequentialCode('invoices', 'invoice_number', 'INV-2026-', 201);
+        const defaultTitle =
+          mode === 'walkin'
+            ? cleanWalkinName
+              ? `Direct Sale — ${cleanWalkinName}`
+              : 'Direct Sale — Walk-In Customer'
+            : 'Direct Sale';
+        const resolvedTitle = String(title || '').trim() || defaultTitle;
+
+        const walkinNoteParts: string[] = [];
+        if (mode === 'walkin') {
+          if (cleanWalkinName) walkinNoteParts.push(`Customer: ${cleanWalkinName}`);
+          if (cleanWalkinPhone) walkinNoteParts.push(`Phone: ${cleanWalkinPhone}`);
+          if (cleanWalkinEmail) walkinNoteParts.push(`Email: ${cleanWalkinEmail}`);
+        }
+        const userNotes = String(notes || '').trim();
+        const combinedNotes = [walkinNoteParts.join(' · '), userNotes].filter(Boolean).join('\n');
+
+        let stockDeducted = false;
+        if (shouldDeductStock) {
+          const stockSelect = db.prepare(
+            'SELECT id, sku, name, qty_on_hand, qty_reserved FROM stock_items WHERE id = ?',
+          );
+          const stockUpdate = db.prepare(
+            'UPDATE stock_items SET qty_on_hand = qty_on_hand - ? WHERE id = ?',
+          );
+          const moveInsert = db.prepare(
+            `INSERT INTO stock_movements (stock_item_id, movement_type, quantity, reference_type, reference_id, serial_batch_notes, performed_by, notes, created_at)
+             VALUES (?, 'Issued', ?, 'Invoice', ?, '', ?, ?, ?)`,
+          );
+          for (const it of parsedItems) {
+            if (!it.stock_item_id) continue;
+            const stockRow = stockSelect.get(it.stock_item_id) as
+              | { id: number; sku: string; name: string; qty_on_hand: number; qty_reserved: number }
+              | undefined;
+            if (!stockRow) {
+              throw new Error(`Stock item #${it.stock_item_id} was not found.`);
+            }
+            const issueQty = Math.ceil(it.quantity);
+            const available = stockRow.qty_on_hand - stockRow.qty_reserved;
+            if (available < issueQty) {
+              throw new Error(
+                `Insufficient available stock for ${stockRow.sku} (${available} available, ${issueQty} requested).`,
+              );
+            }
+            stockUpdate.run(issueQty, stockRow.id);
+            moveInsert.run(
+              stockRow.id,
+              -issueQty,
+              invoiceNumber,
+              req.user!.name,
+              `Direct sale (${invoiceNumber})`,
+              now,
+            );
+            stockDeducted = true;
+          }
+        }
+
+        const insInv = db
+          .prepare(
+            `INSERT INTO invoices (invoice_number, quote_id, ticket_id, client_id, site_id, title, status, discount_amount, tax_rate, subtotal, tax_amount, total_amount, amount_paid, balance_due, payment_terms, due_date, notes, created_by, created_at)
+             VALUES (?, NULL, NULL, ?, ?, ?, 'Sent', ?, ?, ?, ?, ?, 0, ?, 'Due on Receipt', ?, ?, ?, ?)`,
+          )
+          .run(
+            invoiceNumber,
+            resolvedClientId,
+            resolvedSiteId,
+            resolvedTitle,
+            discount,
+            rate,
+            subtotal,
+            taxAmount,
+            totalAmount,
+            totalAmount,
+            today,
+            combinedNotes,
+            req.user!.name,
+            now,
+          );
+        const invId = Number(insInv.lastInsertRowid);
+
+        const insItem = db.prepare(
+          `INSERT INTO invoice_items (invoice_id, stock_item_id, item_type, description, quantity, unit_price, line_total)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        );
+        for (const it of parsedItems) {
+          insItem.run(
+            invId,
+            it.stock_item_id,
+            it.item_type,
+            it.description,
+            it.quantity,
+            it.unit_price,
+            it.line_total,
+          );
+        }
+
+        let recordedPayment: Record<string, unknown> | null = null;
+        if (recordNow) {
+          const payRef =
+            String(payment?.reference || '').trim() || `SALE-${invoiceNumber}`;
+          const payRes = insertPaymentAndUpdateInvoiceInTx({
+            invoiceId: invId,
+            method: payMethod,
+            reference: payRef,
+            amount: payAmount,
+            paymentDate: today,
+            notes: mode === 'walkin' && cleanWalkinName ? `Direct sale (${cleanWalkinName})` : 'Direct sale payment',
+            recordedBy: req.user!.name,
+          });
+          recordedPayment = payRes.payment as unknown as Record<string, unknown>;
+        }
+
+        const invRow = db
+          .prepare(
+            `SELECT i.*, c.name as client_name, c.email as client_email, c.tax_id as client_tax_id, c.billing_address as client_billing_address, s.name as site_name
+             FROM invoices i JOIN clients c ON c.id = i.client_id JOIN sites s ON s.id = i.site_id
+             WHERE i.id = ?`,
+          )
+          .get(invId) as Record<string, unknown>;
+        const hydratedInvoice = {
+          ...invRow,
+          items: db
+            .prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC')
+            .all(invId),
+          payments: db
+            .prepare('SELECT * FROM payments WHERE invoice_id = ? ORDER BY id DESC')
+            .all(invId),
+        };
+
+        return {
+          invId,
+          hydratedInvoice,
+          recordedPayment,
+          stockDeducted,
+          createdWalkinClient,
+          resolvedClientId,
+        };
+      });
+
+      if (outcome.createdWalkinClient) {
+        broadcastEvent('client:updated', { action: 'walkin_created' });
+      }
+      if (outcome.stockDeducted) {
+        broadcastEvent('stock:updated', { action: 'direct_sale' });
+      }
+      if (outcome.recordedPayment) {
+        broadcastEvent(
+          'payment:recorded',
+          { action: 'direct_sale', invoiceId: outcome.invId },
+          outcome.resolvedClientId,
+        );
+      }
+      broadcastEvent(
+        'invoice:updated',
+        { action: 'direct_sale', invoiceId: outcome.invId },
+        outcome.resolvedClientId,
+      );
+
+      res.status(201).json({
+        item: outcome.hydratedInvoice,
+        payment: outcome.recordedPayment,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to complete sale.' });
+    }
   });
 
   // ── Payments ───────────────────────────────────────────────────────────────

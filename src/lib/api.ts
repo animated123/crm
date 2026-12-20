@@ -208,6 +208,10 @@ export function setWorkspaceCurrency(currency: 'USD' | 'KES' | 'EUR' | 'GBP'): v
   activeCurrency = currency;
 }
 
+export function getWorkspaceCurrency(): 'USD' | 'KES' | 'EUR' | 'GBP' {
+  return activeCurrency;
+}
+
 export function formatCurrency(amount: number): string {
   const num = Number(amount || 0);
   if (activeCurrency === 'KES') {
