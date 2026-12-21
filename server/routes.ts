@@ -63,6 +63,11 @@ import {
   resolveStoredAttachmentPath,
   verifyInboundWebhookSecret,
 } from './services/inboundEmailService.ts';
+import {
+  buildCommercialDocumentHtml,
+  generatePdfBufferFromHtml,
+  type PdfClientDetails,
+} from './services/pdfService.ts';
 import type {
   CampaignAudienceFilter,
   CommercialLineItem,
@@ -3308,6 +3313,148 @@ export function createApiRouter(): Router {
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to complete sale.' });
+    }
+  });
+
+  router.get('/quotes/:id/pdf', async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid quote ID.' });
+      return;
+    }
+
+    const row = db
+      .prepare(
+        `SELECT q.*, c.name as client_name, c.email as client_email, c.phone as client_phone, c.tax_id as client_tax_id, c.billing_address as client_billing_address, s.name as site_name
+         FROM quotes q
+         JOIN clients c ON c.id = q.client_id
+         JOIN sites s ON s.id = q.site_id
+         WHERE q.id = ?`,
+      )
+      .get(id) as
+      | (Record<string, unknown> & {
+          client_id: number;
+          quote_number: string;
+          client_name?: string;
+          client_email?: string;
+          client_phone?: string;
+          client_tax_id?: string;
+          client_billing_address?: string;
+        })
+      | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'Quote not found.' });
+      return;
+    }
+
+    if (req.user!.role === 'Client' && req.user!.client_id !== row.client_id) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+
+    const items = db
+      .prepare('SELECT * FROM quote_items WHERE quote_id = ? ORDER BY id ASC')
+      .all(id) as unknown as CommercialLineItem[];
+
+    const clientDetails: PdfClientDetails = {
+      name: row.client_name,
+      email: row.client_email,
+      phone: row.client_phone,
+      tax_id: row.client_tax_id,
+      billing_address: row.client_billing_address,
+    };
+
+    try {
+      const settings = getAppSettings();
+      const html = buildCommercialDocumentHtml({
+        kind: 'Quote',
+        doc: row as unknown as Parameters<typeof buildCommercialDocumentHtml>[0]['doc'],
+        items,
+        client: clientDetails,
+        settings,
+      });
+      const pdfBuffer = await generatePdfBufferFromHtml(html);
+      const safeFile = String(row.quote_number || `quote-${id}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFile}.pdf"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(pdfBuffer);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to generate quote PDF via aPDF.io.',
+      });
+    }
+  });
+
+  router.get('/invoices/:id/pdf', async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid invoice ID.' });
+      return;
+    }
+
+    const row = db
+      .prepare(
+        `SELECT i.*, c.name as client_name, c.email as client_email, c.phone as client_phone, c.tax_id as client_tax_id, c.billing_address as client_billing_address, s.name as site_name
+         FROM invoices i
+         JOIN clients c ON c.id = i.client_id
+         JOIN sites s ON s.id = i.site_id
+         WHERE i.id = ?`,
+      )
+      .get(id) as
+      | (Record<string, unknown> & {
+          client_id: number;
+          invoice_number: string;
+          client_name?: string;
+          client_email?: string;
+          client_phone?: string;
+          client_tax_id?: string;
+          client_billing_address?: string;
+        })
+      | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+
+    if (req.user!.role === 'Client' && req.user!.client_id !== row.client_id) {
+      res.status(403).json({ error: 'Permission denied.' });
+      return;
+    }
+
+    const items = db
+      .prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC')
+      .all(id) as unknown as CommercialLineItem[];
+
+    const clientDetails: PdfClientDetails = {
+      name: row.client_name,
+      email: row.client_email,
+      phone: row.client_phone,
+      tax_id: row.client_tax_id,
+      billing_address: row.client_billing_address,
+    };
+
+    try {
+      const settings = getAppSettings();
+      const html = buildCommercialDocumentHtml({
+        kind: 'Invoice',
+        doc: row as unknown as Parameters<typeof buildCommercialDocumentHtml>[0]['doc'],
+        items,
+        client: clientDetails,
+        settings,
+      });
+      const pdfBuffer = await generatePdfBufferFromHtml(html);
+      const safeFile = String(row.invoice_number || `invoice-${id}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFile}.pdf"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(pdfBuffer);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to generate invoice PDF via aPDF.io.',
+      });
     }
   });
 

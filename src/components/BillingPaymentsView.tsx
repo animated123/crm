@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FileDown,
   FileText,
+  Loader2,
   Plus,
   Printer,
   RefreshCw,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   apiFetch,
+  downloadAuthenticatedFile,
   formatCurrency,
   formatDateOnly,
   formatTimestamp,
@@ -176,6 +178,8 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   const [localSuccess, setLocalSuccess] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [downloadingPdfKey, setDownloadingPdfKey] = useState<string | null>(null);
+  const [pdfModalError, setPdfModalError] = useState<string | null>(null);
   const [printModeHint, setPrintModeHint] = useState<'print' | 'pdf'>('print');
   const printTimerRef = useRef<number | null>(null);
 
@@ -187,12 +191,40 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
     };
   }, []);
 
+  async function handleDownloadRealPdf(
+    kind: 'Quote' | 'Invoice',
+    data: QuoteRecord | InvoiceRecord,
+  ) {
+    const key = `${kind}-${data.id}`;
+    setDownloadingPdfKey(key);
+    setError(null);
+    setPdfModalError(null);
+    setLocalSuccess(null);
+
+    const docRef = 'invoice_number' in data ? data.invoice_number : data.quote_number;
+    const safeRef = (docRef || `${kind}-${data.id}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const endpoint =
+      kind === 'Invoice' ? `/api/invoices/${data.id}/pdf` : `/api/quotes/${data.id}/pdf`;
+
+    try {
+      await downloadAuthenticatedFile(endpoint, `${safeRef}.pdf`);
+      setLocalSuccess(`Downloaded ${safeRef}.pdf`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `Failed to generate ${kind} PDF.`;
+      setError(msg);
+      setPdfModalError(msg);
+    } finally {
+      setDownloadingPdfKey(null);
+    }
+  }
+
   function triggerPrintOrPdf(
     kind: 'Quote' | 'Invoice',
     data: QuoteRecord | InvoiceRecord,
     mode: 'print' | 'pdf',
   ) {
     setPrintModeHint(mode);
+    setPdfModalError(null);
     setPrintDoc({ kind, data });
 
     const docRef =
@@ -1044,6 +1076,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                         type="button"
                         onClick={() => {
                           setPrintModeHint('print');
+                          setPdfModalError(null);
                           setPrintDoc({ kind: 'Invoice', data: inv });
                         }}
                         className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
@@ -1062,12 +1095,17 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => triggerPrintOrPdf('Invoice', inv, 'pdf')}
-                        title="Export invoice as PDF"
-                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                        disabled={downloadingPdfKey === `Invoice-${inv.id}`}
+                        onClick={() => void handleDownloadRealPdf('Invoice', inv)}
+                        title="Generate & download real PDF via aPDF"
+                        className="inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
                       >
-                        <FileDown className="h-3 w-3" />
-                        Export PDF
+                        {downloadingPdfKey === `Invoice-${inv.id}` ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <FileDown className="h-3 w-3" />
+                        )}
+                        {downloadingPdfKey === `Invoice-${inv.id}` ? 'Generating...' : 'Download PDF'}
                       </button>
                       {inv.balance_due > 0 && canManage && (
                         <>
@@ -1150,6 +1188,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                         type="button"
                         onClick={() => {
                           setPrintModeHint('print');
+                          setPdfModalError(null);
                           setPrintDoc({ kind: 'Quote', data: q });
                         }}
                         className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
@@ -1168,12 +1207,17 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => triggerPrintOrPdf('Quote', q, 'pdf')}
-                        title="Export quote as PDF"
-                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                        disabled={downloadingPdfKey === `Quote-${q.id}`}
+                        onClick={() => void handleDownloadRealPdf('Quote', q)}
+                        title="Generate & download real PDF via aPDF"
+                        className="inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
                       >
-                        <FileDown className="h-3 w-3" />
-                        Export PDF
+                        {downloadingPdfKey === `Quote-${q.id}` ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <FileDown className="h-3 w-3" />
+                        )}
+                        {downloadingPdfKey === `Quote-${q.id}` ? 'Generating...' : 'Download PDF'}
                       </button>
                       {q.status === 'Draft' && canManage && (
                         <button
@@ -1889,8 +1933,8 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                     </div>
                     <div className="text-[11px] text-slate-500">
                       {printModeHint === 'pdf'
-                        ? 'Choose "Save as PDF" as the printer destination to export your PDF file.'
-                        : 'Use Print for paper copies or Export PDF to save via your browser print dialog.'}
+                        ? 'Download a rendered PDF file or print directly from your browser.'
+                        : 'Use Print for paper copies or Download PDF to generate and download a real PDF document.'}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1920,15 +1964,25 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => triggerPrintOrPdf(printDoc.kind, printDoc.data, 'pdf')}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                      disabled={downloadingPdfKey === `${printDoc.kind}-${printDoc.data.id}`}
+                      onClick={() => void handleDownloadRealPdf(printDoc.kind, printDoc.data)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
                     >
-                      <FileDown className="h-3.5 w-3.5" />
-                      Export PDF
+                      {downloadingPdfKey === `${printDoc.kind}-${printDoc.data.id}` ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <FileDown className="h-3.5 w-3.5" />
+                      )}
+                      {downloadingPdfKey === `${printDoc.kind}-${printDoc.data.id}`
+                        ? 'Generating PDF...'
+                        : 'Download PDF'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => setPrintDoc(null)}
+                      onClick={() => {
+                        setPdfModalError(null);
+                        setPrintDoc(null);
+                      }}
                       aria-label="Close print preview"
                       className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50"
                     >
@@ -1936,6 +1990,11 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                     </button>
                   </div>
                 </div>
+                {pdfModalError && (
+                  <div className="no-print border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-medium text-red-700">
+                    {pdfModalError}
+                  </div>
+                )}
 
                 <div className="print-sheet-body space-y-6 p-8 text-xs text-slate-800">
                   {/* Top Header: Title + Metadata on Left, Company Logo on Right */}
