@@ -9,6 +9,7 @@ import {
   Megaphone,
   Menu,
   Package,
+  Receipt,
   Settings,
   ShieldCheck,
   UserCog,
@@ -33,6 +34,7 @@ import { InventoryView } from './components/InventoryView.tsx';
 import { BillingPaymentsView } from './components/BillingPaymentsView.tsx';
 import { AmcNotificationsView } from './components/AmcNotificationsView.tsx';
 import { ProjectCostTrackerView } from './components/ProjectCostTrackerView.tsx';
+import { ExpenseManagerView } from './components/ExpenseManagerView.tsx';
 import { EmailCampaignsView } from './components/EmailCampaignsView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import type {
@@ -63,6 +65,7 @@ type TabKey =
   | 'clients'
   | 'inventory'
   | 'projects'
+  | 'expenses'
   | 'billing'
   | 'campaigns'
   | 'amc'
@@ -376,11 +379,18 @@ export default function App() {
       });
     }
     if (user.role === 'Admin' || user.role === 'Dispatcher') {
-      items.push({
-        key: 'campaigns',
-        label: 'Email Campaigns',
-        icon: <Megaphone className="h-4 w-4" />,
-      });
+      items.push(
+        {
+          key: 'expenses',
+          label: 'Expense Manager',
+          icon: <Receipt className="h-4 w-4" />,
+        },
+        {
+          key: 'campaigns',
+          label: 'Email Campaigns',
+          icon: <Megaphone className="h-4 w-4" />,
+        },
+      );
     }
     items.push({
       key: 'amc',
@@ -757,6 +767,15 @@ export default function App() {
                   onRefreshAll={() => loadWorkspaceData(user)}
                 />
               )}
+
+              {activeTab === 'expenses' &&
+                (user.role === 'Admin' || user.role === 'Dispatcher') && (
+                  <ExpenseManagerView
+                    user={user}
+                    projects={projects}
+                    onRefreshAll={() => loadWorkspaceData(user)}
+                  />
+                )}
 
               {activeTab === 'campaigns' &&
                 (user.role === 'Admin' || user.role === 'Dispatcher') && (

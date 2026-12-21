@@ -673,3 +673,112 @@ export interface ProjectRecord {
   budget_items?: ProjectBudgetItemRecord[];
 }
 
+export type CompanyExpenseCategory =
+  | 'Office Supplies & Books'
+  | 'Rent & Utilities'
+  | 'Software & Subscriptions'
+  | 'Equipment & Tools'
+  | 'Travel & Fuel'
+  | 'Salaries & Allowances'
+  | 'Marketing & Sales'
+  | 'Repairs & Maintenance'
+  | 'Misc Operating';
+
+export type ExpensePaymentMethod = 'M-Pesa' | 'Bank Transfer' | 'Cash' | 'Card';
+
+export interface CompanyExpenseRecord {
+  id: number;
+  expense_code: string;
+  category: CompanyExpenseCategory;
+  description: string;
+  vendor_or_payee: string;
+  quantity: number;
+  unit_cost: number;
+  total_amount: number;
+  payment_method: ExpensePaymentMethod;
+  receipt_reference: string;
+  incurred_date: string;
+  project_id: number | null;
+  project_code?: string | null;
+  project_title?: string | null;
+  notes: string;
+  logged_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UnifiedExpenseItem {
+  uid: string;
+  source: 'office' | 'project';
+  source_id: number;
+  code: string;
+  category: string;
+  description: string;
+  vendor_or_payee: string;
+  quantity: number;
+  unit_cost: number;
+  total_amount: number;
+  payment_method: string;
+  receipt_reference: string;
+  incurred_date: string;
+  project_id: number | null;
+  project_code: string | null;
+  project_title: string | null;
+  approval_status?: string;
+  notes: string;
+  logged_by: string;
+  created_at: string;
+}
+
+export interface ProjectProfitSummaryRow {
+  project_id: number;
+  project_code: string;
+  title: string;
+  client_name: string;
+  status: ProjectStatus;
+  contract_value: number;
+  invoiced_amount: number;
+  paid_in_total: number;
+  paid_in_period: number;
+  balance_due: number;
+  project_expenses_total: number;
+  project_expenses_period: number;
+  net_profit_total: number;
+  net_profit_period: number;
+  invoice_number: string | null;
+}
+
+export interface PeriodProfitRow {
+  period_key: string;
+  period_label: string;
+  paid_in: number;
+  project_expenses: number;
+  office_expenses: number;
+  total_expenses: number;
+  net_profit: number;
+}
+
+export interface ExpenseManagerOverview {
+  range: {
+    preset: 'week' | 'month' | 'last_month' | 'quarter' | 'year' | 'all' | 'custom';
+    start_date: string | null;
+    end_date: string | null;
+  };
+  totals: {
+    paid_in: number;
+    invoiced_total: number;
+    project_expenses: number;
+    office_expenses: number;
+    total_expenses: number;
+    net_profit: number;
+    profit_margin_pct: number;
+  };
+  project_rows: ProjectProfitSummaryRow[];
+  monthly_breakdown: PeriodProfitRow[];
+  weekly_breakdown: PeriodProfitRow[];
+  category_totals: Array<{ category: string; source: 'office' | 'project' | 'mixed'; total: number }>;
+  expenses: UnifiedExpenseItem[];
+  office_expenses: CompanyExpenseRecord[];
+}
+
+

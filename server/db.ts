@@ -570,6 +570,25 @@ export function initDatabase(): void {
       error_message TEXT,
       sent_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS company_expenses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      expense_code TEXT NOT NULL UNIQUE,
+      category TEXT NOT NULL,
+      description TEXT NOT NULL,
+      vendor_or_payee TEXT NOT NULL DEFAULT '',
+      quantity REAL NOT NULL DEFAULT 1,
+      unit_cost REAL NOT NULL DEFAULT 0,
+      total_amount REAL NOT NULL DEFAULT 0,
+      payment_method TEXT NOT NULL DEFAULT 'M-Pesa',
+      receipt_reference TEXT NOT NULL DEFAULT '',
+      incurred_date TEXT NOT NULL,
+      project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      logged_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   // Safe column migration for existing SQLite files
@@ -656,6 +675,7 @@ export function resetOperationalData(options: { removeNonAdminUsers?: boolean; r
 
   return runInTransaction(() => {
     const tablesToClear = [
+      'company_expenses',
       'project_budget_items',
       'project_costs',
       'projects',

@@ -68,6 +68,12 @@ import {
   generatePdfBufferFromHtml,
   type PdfClientDetails,
 } from './services/pdfService.ts';
+import {
+  createCompanyExpense,
+  deleteCompanyExpense,
+  getExpenseManagerOverview,
+  updateCompanyExpense,
+} from './services/expenseService.ts';
 import type {
   CampaignAudienceFilter,
   CommercialLineItem,
@@ -5934,6 +5940,82 @@ export function createApiRouter(): Router {
       }
     },
   );
+
+  // ── Company Expense Manager ────────────────────────────────────────────────
+  router.get('/expenses/overview', requireRoles('Admin', 'Dispatcher'), (req, res) => {
+    const preset = typeof req.query.preset === 'string' ? req.query.preset : 'month';
+    const start_date = typeof req.query.start_date === 'string' ? req.query.start_date : undefined;
+    const end_date = typeof req.query.end_date === 'string' ? req.query.end_date : undefined;
+    const overview = getExpenseManagerOverview({ preset, start_date, end_date });
+    res.json(overview);
+  });
+
+  router.post('/expenses', requireRoles('Admin', 'Dispatcher'), (req: AuthenticatedRequest, res) => {
+    try {
+      const created = createCompanyExpense({
+        category: String(req.body?.category || ''),
+        description: String(req.body?.description || ''),
+        vendor_or_payee: req.body?.vendor_or_payee !== undefined ? String(req.body.vendor_or_payee) : '',
+        quantity: req.body?.quantity !== undefined ? Number(req.body.quantity) : 1,
+        unit_cost: Number(req.body?.unit_cost ?? 0),
+        payment_method: req.body?.payment_method !== undefined ? String(req.body.payment_method) : 'M-Pesa',
+        receipt_reference:
+          req.body?.receipt_reference !== undefined ? String(req.body.receipt_reference) : '',
+        incurred_date: req.body?.incurred_date !== undefined ? String(req.body.incurred_date) : undefined,
+        project_id:
+          req.body?.project_id !== undefined && req.body?.project_id !== null && req.body?.project_id !== ''
+            ? Number(req.body.project_id)
+            : null,
+        notes: req.body?.notes !== undefined ? String(req.body.notes) : '',
+        logged_by: req.user!.name,
+      });
+      broadcastEvent('expenses:updated', { expenseId: created.id });
+      if (created.project_id) {
+        broadcastEvent('projects:updated', { projectId: created.project_id });
+      }
+      res.status(201).json({ item: created });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to record company expense.',
+      });
+    }
+  });
+
+  router.patch('/expenses/:id', requireRoles('Admin', 'Dispatcher'), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid expense ID.' });
+      return;
+    }
+    try {
+      const updated = updateCompanyExpense(id, req.body || {});
+      if (!updated) {
+        res.status(404).json({ error: 'Expense not found.' });
+        return;
+      }
+      broadcastEvent('expenses:updated', { expenseId: id });
+      res.json({ item: updated });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to update expense.',
+      });
+    }
+  });
+
+  router.delete('/expenses/:id', requireRoles('Admin', 'Dispatcher'), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid expense ID.' });
+      return;
+    }
+    const deleted = deleteCompanyExpense(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Expense not found.' });
+      return;
+    }
+    broadcastEvent('expenses:updated', { expenseId: id });
+    res.json({ ok: true });
+  });
 
   return router;
 }
