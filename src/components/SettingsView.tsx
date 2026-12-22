@@ -11,6 +11,8 @@ import {
   Send,
   Shield,
   Sliders,
+  Trash2,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -23,6 +25,7 @@ import {
 import { getFirebaseClientSummary, signInWithGooglePopup } from '../lib/firebase.ts';
 import type {
   AppSettingsRecord,
+  BillingProfile,
   ClientRecord,
   EmailTemplateKey,
   EmailTemplateRecord,
@@ -37,7 +40,7 @@ interface SettingsViewProps {
   clients: ClientRecord[];
   initialSubTab?: SettingsTab;
   initialTemplateKey?: EmailTemplateKey;
-  onSettingsUpdated: (settings: AppSettingsRecord) => void;
+  onSettingsUpdated: (settings: AppSettingsRecord, billingProfile?: BillingProfile) => void;
   onUserUpdated: (user: UserAccount) => void;
   onRefreshAll: () => Promise<void>;
 }
@@ -71,6 +74,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // Settings & runtime status
   const [settings, setSettings] = useState<AppSettingsRecord | null>(null);
   const [status, setStatus] = useState<SettingsRuntimeStatus | null>(null);
+  const [billingProfile, setBillingProfile] = useState<BillingProfile | null>(null);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   // System Users state
   const [users, setUsers] = useState<UserAccount[]>([]);
@@ -124,7 +130,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setLoading(true);
     try {
       const [settingsResp, usersResp, templatesResp] = await Promise.all([
-        apiFetch<{ settings: AppSettingsRecord; status: SettingsRuntimeStatus }>('/settings'),
+        apiFetch<{
+          settings: AppSettingsRecord;
+          billing_profile?: BillingProfile;
+          status: SettingsRuntimeStatus;
+        }>('/settings'),
         apiFetch<{ items: UserAccount[] }>('/users'),
         apiFetch<{
           items: EmailTemplateRecord[];
@@ -133,6 +143,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       ]);
       setSettings(settingsResp.settings);
       setStatus(settingsResp.status);
+      if (settingsResp.billing_profile) {
+        setBillingProfile(settingsResp.billing_profile);
+      }
       setUsers(usersResp.items);
       setTemplates(templatesResp.items || []);
       setPlaceholders(templatesResp.placeholders || []);
@@ -168,16 +181,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSaving(true);
     setFeedback(null);
     try {
-      const resp = await apiFetch<{ settings: AppSettingsRecord; status: SettingsRuntimeStatus }>(
-        '/settings',
-        {
-          method: 'PATCH',
-          body: JSON.stringify(settings),
-        },
-      );
+      const resp = await apiFetch<{
+        settings: AppSettingsRecord;
+        billing_profile?: BillingProfile;
+        status: SettingsRuntimeStatus;
+      }>('/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(settings),
+      });
       setSettings(resp.settings);
       setStatus(resp.status);
-      onSettingsUpdated(resp.settings);
+      if (resp.billing_profile) setBillingProfile(resp.billing_profile);
+      onSettingsUpdated(resp.settings, resp.billing_profile);
       await onRefreshAll();
       setFeedback({ type: 'ok', text: 'Application settings saved.' });
     } catch (err) {
@@ -187,6 +202,70 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleLogoUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setFeedback({ type: 'err', text: 'Invoice logo must be 2 MB or smaller (PNG, JPG, WebP).' });
+      return;
+    }
+    setUploadingLogo(true);
+    setFeedback(null);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read selected logo file.'));
+        reader.readAsDataURL(file);
+      });
+      const resp = await apiFetch<{
+        settings: AppSettingsRecord;
+        billing_profile?: BillingProfile;
+      }>('/settings/logo', {
+        method: 'POST',
+        body: JSON.stringify({
+          data: dataUrl,
+          filename: file.name,
+          contentType: file.type,
+        }),
+      });
+      setSettings(resp.settings);
+      if (resp.billing_profile) setBillingProfile(resp.billing_profile);
+      onSettingsUpdated(resp.settings, resp.billing_profile);
+      setFeedback({ type: 'ok', text: 'Invoice & quote logo updated.' });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to upload logo.',
+      });
+    } finally {
+      setUploadingLogo(false);
+    }
+  }
+
+  async function handleResetLogo() {
+    setUploadingLogo(true);
+    setFeedback(null);
+    try {
+      const resp = await apiFetch<{
+        settings: AppSettingsRecord;
+        billing_profile?: BillingProfile;
+      }>('/settings/logo', { method: 'DELETE' });
+      setSettings(resp.settings);
+      if (resp.billing_profile) setBillingProfile(resp.billing_profile);
+      onSettingsUpdated(resp.settings, resp.billing_profile);
+      setFeedback({ type: 'ok', text: 'Reset invoice logo to default.' });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to reset logo.',
+      });
+    } finally {
+      setUploadingLogo(false);
     }
   }
 
@@ -717,6 +796,222 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none"
                   />
+                </div>
+              </div>
+              <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+                <h4 className="font-display text-xs font-semibold uppercase tracking-wide text-slate-700">
+                  Invoice, Company &amp; VAT Identity
+                </h4>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Shown on printed quotes, invoices, PDF downloads, and emailed receipts.
+                </p>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Legal Company Name (Billed By)
+                </label>
+                <input
+                  type="text"
+                  value={settings.company_legal_name || ''}
+                  onChange={(e) => setSettings({ ...settings, company_legal_name: e.target.value })}
+                  placeholder="Codexict Solutions Ltd"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  VAT / Tax PIN Number
+                </label>
+                <input
+                  type="text"
+                  value={settings.company_vat_number || ''}
+                  onChange={(e) => setSettings({ ...settings, company_vat_number: e.target.value })}
+                  placeholder="P051791671L"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Address Line 1
+                </label>
+                <input
+                  type="text"
+                  value={settings.company_address_line1 || ''}
+                  onChange={(e) =>
+                    setSettings({ ...settings, company_address_line1: e.target.value })
+                  }
+                  placeholder="Nairobi,"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Address Line 2
+                </label>
+                <input
+                  type="text"
+                  value={settings.company_address_line2 || ''}
+                  onChange={(e) =>
+                    setSettings({ ...settings, company_address_line2: e.target.value })
+                  }
+                  placeholder="Kenya - 05000"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Billing Email Address
+                </label>
+                <input
+                  type="email"
+                  value={settings.company_email || ''}
+                  onChange={(e) => setSettings({ ...settings, company_email: e.target.value })}
+                  placeholder="service@codexict.co.ke"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Billing Phone Number
+                </label>
+                <input
+                  type="text"
+                  value={settings.company_phone || ''}
+                  onChange={(e) => setSettings({ ...settings, company_phone: e.target.value })}
+                  placeholder="+254 752 269300"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+                <h4 className="font-display text-xs font-semibold uppercase tracking-wide text-slate-700">
+                  Bank Payment Details
+                </h4>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Account Name</label>
+                <input
+                  type="text"
+                  value={settings.bank_account_name || ''}
+                  onChange={(e) => setSettings({ ...settings, bank_account_name: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Account Number</label>
+                <input
+                  type="text"
+                  value={settings.bank_account_number || ''}
+                  onChange={(e) =>
+                    setSettings({ ...settings, bank_account_number: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">SWIFT Code</label>
+                <input
+                  type="text"
+                  value={settings.bank_swift_code || ''}
+                  onChange={(e) => setSettings({ ...settings, bank_swift_code: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Bank Name</label>
+                <input
+                  type="text"
+                  value={settings.bank_name || ''}
+                  onChange={(e) => setSettings({ ...settings, bank_name: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Branch Name</label>
+                <input
+                  type="text"
+                  value={settings.bank_branch || ''}
+                  onChange={(e) => setSettings({ ...settings, bank_branch: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="sm:col-span-2 pt-2 border-t border-slate-100 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <label className="flex items-center gap-2.5 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.auto_send_payment_receipts)}
+                    onChange={(e) =>
+                      setSettings({ ...settings, auto_send_payment_receipts: e.target.checked })
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-blue-700"
+                  />
+                  <span>
+                    Automatically email payment receipts when payments are recorded or verified
+                  </span>
+                </label>
+
+                <div className="text-xs font-medium text-slate-600 whitespace-nowrap">
+                  aPDF.io Engine:{' '}
+                  <span className={status?.apdf_configured ? 'text-emerald-700' : 'text-amber-700'}>
+                    {status?.apdf_configured ? 'Connected (APDF_API_KEY set)' : 'Not configured (HTML fallback)'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-4 p-5 bg-slate-50/40">
+              <div className="flex items-center gap-4">
+                <div className="flex h-14 w-36 items-center justify-center rounded-lg border border-slate-200 bg-white p-2">
+                  <img
+                    src={billingProfile?.invoice_logo_url || '/images/Logo_new.png'}
+                    alt="Invoice Logo"
+                    className="max-h-full max-w-full object-contain"
+                  />
+                </div>
+                <div>
+                  <div className="text-xs font-medium text-slate-800">Invoice &amp; Quote Logo</div>
+                  <div className="text-[11px] text-slate-500">PNG, JPG, or WebP (max 2 MB)</div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <input
+                      ref={logoInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={(e) => void handleLogoUpload(e)}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingLogo}
+                      onClick={() => logoInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <Upload className="h-3 w-3" />
+                      {uploadingLogo ? 'Uploading...' : 'Upload Logo'}
+                    </button>
+                    {settings.invoice_logo_storage_key && (
+                      <button
+                        type="button"
+                        disabled={uploadingLogo}
+                        onClick={() => void handleResetLogo()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Reset Default
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

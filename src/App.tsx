@@ -41,6 +41,7 @@ import type {
   AmcContractRecord,
   AppSettingsRecord,
   AssetRecord,
+  BillingProfile,
   ClientRecord,
   DashboardSummary,
   InboundEmailConfigStatus,
@@ -90,8 +91,10 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [portalTitle, setPortalTitle] = useState('Codexict CRM');
-  const [companyName, setCompanyName] = useState('Codexict CRM');
+  const [portalTitle, setPortalTitle] = useState('ISMP');
+  const [companyName, setCompanyName] = useState('Codexict Solutions Ltd');
+  const [billingProfile, setBillingProfile] = useState<BillingProfile | undefined>(undefined);
+  const [apdfConfigured, setApdfConfigured] = useState<boolean>(false);
   const [googleAuthEnabled, setGoogleAuthEnabled] = useState(true);
   const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
 
@@ -196,6 +199,8 @@ export default function App() {
       if (cfg.support_portal_title) setPortalTitle(cfg.support_portal_title);
       if (cfg.company_name) setCompanyName(cfg.company_name);
       if (cfg.default_currency) setWorkspaceCurrency(cfg.default_currency);
+      if (cfg.billing_profile) setBillingProfile(cfg.billing_profile);
+      setApdfConfigured(Boolean(cfg.apdf_configured));
       setGoogleAuthEnabled(cfg.google_auth_enabled);
       setNeedsAdminSetup(Boolean(cfg.needs_admin_setup));
 
@@ -409,7 +414,7 @@ export default function App() {
 
   const activeNavLabel = navItems.find((n) => n.key === activeTab)?.label || 'Overview';
 
-  function handleSettingsUpdated(next: AppSettingsRecord) {
+  function handleSettingsUpdated(next: AppSettingsRecord, nextBillingProfile?: BillingProfile) {
     if (next.support_portal_title) {
       setPortalTitle(next.support_portal_title);
     }
@@ -418,6 +423,9 @@ export default function App() {
     }
     if (next.default_currency) {
       setWorkspaceCurrency(next.default_currency);
+    }
+    if (nextBillingProfile) {
+      setBillingProfile(nextBillingProfile);
     }
     setGoogleAuthEnabled(next.google_auth_enabled);
   }
@@ -482,10 +490,20 @@ export default function App() {
     <div className="flex min-h-screen bg-[#F8FAFC] text-[#0F172A]">
       {/* Desktop Sidebar */}
       <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white lg:flex">
-        <div className="flex h-16 items-center border-b border-slate-200 px-6">
-          <span className="truncate font-display text-lg font-bold tracking-tight text-slate-900">
-            {portalTitle}
-          </span>
+        <div className="flex h-16 items-center gap-2.5 border-b border-slate-200 px-5">
+          <img
+            src="/assets/aistudio/ISMP_logo_2_956d0cb7.jpeg"
+            alt="ISMP"
+            className="h-8 w-8 shrink-0 rounded-lg object-cover border border-slate-200"
+          />
+          <div className="min-w-0 leading-tight">
+            <div className="truncate font-display text-sm font-bold tracking-tight text-slate-900">
+              {portalTitle}
+            </div>
+            <div className="truncate text-[10px] font-medium text-slate-500">
+              {companyName}
+            </div>
+          </div>
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
@@ -566,9 +584,16 @@ export default function App() {
           />
           <aside className="relative flex w-64 flex-col bg-white">
             <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5">
-              <span className="truncate font-display text-lg font-bold text-slate-900">
-                {portalTitle}
-              </span>
+              <div className="flex min-w-0 items-center gap-2.5">
+                <img
+                  src="/assets/aistudio/ISMP_logo_2_956d0cb7.jpeg"
+                  alt="ISMP"
+                  className="h-7 w-7 shrink-0 rounded-lg object-cover border border-slate-200"
+                />
+                <span className="truncate font-display text-sm font-bold text-slate-900">
+                  {portalTitle}
+                </span>
+              </div>
               <button type="button" onClick={() => setMobileNavOpen(false)}>
                 <X className="h-5 w-5 text-slate-500" />
               </button>
@@ -754,6 +779,8 @@ export default function App() {
                   invoices={invoices}
                   payments={payments}
                   companyName={companyName}
+                  billingProfile={billingProfile}
+                  apdfConfigured={apdfConfigured}
                   paystackNotice={paystackReturnNotice}
                   onDismissPaystackNotice={() => setPaystackReturnNotice(null)}
                   onOpenPaystackSettings={

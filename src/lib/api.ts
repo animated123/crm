@@ -1,4 +1,4 @@
-import type { UserAccount } from '../../shared/types.ts';
+import type { BillingProfile, UserAccount } from '../../shared/types.ts';
 
 let memoryToken: string | null = null;
 
@@ -89,6 +89,24 @@ export async function downloadAuthenticatedFile(url: string, filename: string): 
   URL.revokeObjectURL(objectUrl);
 }
 
+export async function fetchAuthenticatedBlobUrl(url: string): Promise<string> {
+  if (!url.startsWith('/api/')) {
+    throw new Error('Only internal API attachment previews are supported.');
+  }
+  const headers = new Headers();
+  if (memoryToken) {
+    headers.set('Authorization', `Bearer ${memoryToken}`);
+  }
+  headers.set('X-Requested-With', 'XMLHttpRequest');
+  const res = await fetch(resolveApiUrl(url), { headers, credentials: 'include' });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `Unable to load file (${res.status})`);
+  }
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
 export async function fetchAuthConfig(): Promise<{
   google_auth_enabled: boolean;
   firebase_configured: boolean;
@@ -98,6 +116,8 @@ export async function fetchAuthConfig(): Promise<{
   default_currency: 'USD' | 'KES' | 'EUR' | 'GBP';
   default_tax_rate: number;
   default_sla_hours: number;
+  billing_profile?: BillingProfile;
+  apdf_configured?: boolean;
 }> {
   return apiFetch('/auth/config');
 }

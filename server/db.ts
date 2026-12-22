@@ -585,6 +585,9 @@ export function initDatabase(): void {
       receipt_reference TEXT NOT NULL DEFAULT '',
       incurred_date TEXT NOT NULL,
       project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+      receipt_storage_key TEXT NOT NULL DEFAULT '',
+      receipt_filename TEXT NOT NULL DEFAULT '',
+      receipt_content_type TEXT NOT NULL DEFAULT '',
       notes TEXT NOT NULL DEFAULT '',
       logged_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
@@ -611,6 +614,18 @@ export function initDatabase(): void {
   }
   if (!colNames.has('external_message_id')) {
     db.exec('ALTER TABLE tickets ADD COLUMN external_message_id TEXT;');
+  }
+
+  const expenseCols = db.prepare('PRAGMA table_info(company_expenses)').all() as Array<{ name: string }>;
+  const expenseColNames = new Set(expenseCols.map((c) => c.name));
+  if (!expenseColNames.has('receipt_storage_key')) {
+    db.exec("ALTER TABLE company_expenses ADD COLUMN receipt_storage_key TEXT NOT NULL DEFAULT '';");
+  }
+  if (!expenseColNames.has('receipt_filename')) {
+    db.exec("ALTER TABLE company_expenses ADD COLUMN receipt_filename TEXT NOT NULL DEFAULT '';");
+  }
+  if (!expenseColNames.has('receipt_content_type')) {
+    db.exec("ALTER TABLE company_expenses ADD COLUMN receipt_content_type TEXT NOT NULL DEFAULT '';");
   }
 
   // Migrate ticket_messages CHECK constraint if existing table lacks 'internal_note'

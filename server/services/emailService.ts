@@ -32,6 +32,12 @@ export function buildTicketReplyTo(ticketCode: string): string {
   return `support+${ticketCode}@${getReceivingDomain()}`;
 }
 
+export interface EmailAttachment {
+  filename: string;
+  content: Buffer;
+  contentType?: string;
+}
+
 export interface EmailDispatchInput {
   ticketId: number | null;
   ticketCode?: string | null;
@@ -43,6 +49,7 @@ export interface EmailDispatchInput {
   subject: string;
   bodyText: string;
   html?: string;
+  attachments?: EmailAttachment[];
   replyTo?: string;
   messageId?: string;
   inReplyTo?: string;
@@ -118,6 +125,14 @@ export async function dispatchTicketNotification(
         subject: input.subject,
         text: input.bodyText,
         ...(input.html ? { html: input.html } : {}),
+        ...(input.attachments && input.attachments.length > 0
+          ? {
+              attachments: input.attachments.map((att) => ({
+                filename: att.filename,
+                content: att.content,
+              })),
+            }
+          : {}),
         headers,
       });
       if (error) {
@@ -143,6 +158,15 @@ export async function dispatchTicketNotification(
         subject: input.subject,
         text: input.bodyText,
         ...(input.html ? { html: input.html } : {}),
+        ...(input.attachments && input.attachments.length > 0
+          ? {
+              attachments: input.attachments.map((att) => ({
+                filename: att.filename,
+                content: att.content,
+                ...(att.contentType ? { contentType: att.contentType } : {}),
+              })),
+            }
+          : {}),
         messageId: effectiveMessageId,
         inReplyTo: input.inReplyTo,
         references: input.references,

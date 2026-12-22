@@ -257,6 +257,57 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
       </div>
 
+      {/* Monthly Profit & Expenses Strip (Admin / Dispatcher only) */}
+      {(user.role === 'Admin' || user.role === 'Dispatcher') && summary?.profit_summary && (
+        <div className="rounded-xl border border-slate-200 bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
+            <div className="text-xs font-semibold text-slate-900">
+              Profit &amp; Expenses — {summary.profit_summary.period_label}
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('expenses')}
+              className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap"
+            >
+              Open Expense Manager
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-2 divide-y divide-slate-100 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+            <div className="px-5 py-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Paid In</div>
+              <div className="mt-1 font-mono text-base font-semibold text-emerald-700 tabular-nums">
+                {formatCurrency(summary.profit_summary.paid_in)}
+              </div>
+            </div>
+            <div className="px-5 py-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Project Spend</div>
+              <div className="mt-1 font-mono text-base font-semibold text-slate-900 tabular-nums">
+                {formatCurrency(summary.profit_summary.project_expenses)}
+              </div>
+            </div>
+            <div className="px-5 py-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Office Overhead</div>
+              <div className="mt-1 font-mono text-base font-semibold text-slate-900 tabular-nums">
+                {formatCurrency(summary.profit_summary.office_expenses)}
+              </div>
+            </div>
+            <div className="px-5 py-3.5">
+              <div className="text-[11px] font-medium text-slate-500">
+                Net Profit ({summary.profit_summary.profit_margin_pct}%)
+              </div>
+              <div
+                className={`mt-1 font-mono text-base font-semibold tabular-nums ${
+                  summary.profit_summary.net_profit >= 0 ? 'text-emerald-700' : 'text-red-600'
+                }`}
+              >
+                {formatCurrency(summary.profit_summary.net_profit)}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Graphical Analytics Row 1: Ticket Pipeline Donut + Financial/Workload Column Chart */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         {/* Ticket Stage Distribution Donut Chart */}

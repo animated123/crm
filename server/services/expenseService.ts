@@ -1,4 +1,5 @@
 import { db, getNextSequentialCode } from '../db.ts';
+import { removeExpenseReceiptFile } from './fileStorageService.ts';
 import type {
   CompanyExpenseCategory,
   CompanyExpenseRecord,
@@ -270,6 +271,9 @@ export function getExpenseManagerOverview(params: {
       notes: ce.notes,
       logged_by: ce.logged_by,
       created_at: ce.created_at,
+      receipt_storage_key: ce.receipt_storage_key || '',
+      receipt_filename: ce.receipt_filename || '',
+      receipt_content_type: ce.receipt_content_type || '',
     });
   }
 
@@ -736,6 +740,12 @@ export function updateCompanyExpense(
 }
 
 export function deleteCompanyExpense(id: number): boolean {
+  const existing = db
+    .prepare('SELECT receipt_storage_key FROM company_expenses WHERE id = ?')
+    .get(id) as { receipt_storage_key?: string } | undefined;
   const res = db.prepare('DELETE FROM company_expenses WHERE id = ?').run(id);
+  if (res.changes > 0 && existing?.receipt_storage_key) {
+    removeExpenseReceiptFile(existing.receipt_storage_key);
+  }
   return res.changes > 0;
 }

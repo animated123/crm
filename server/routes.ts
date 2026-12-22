@@ -37,7 +37,11 @@ import {
   getFirebaseRuntimeStatus,
   verifyFirebaseGoogleIdToken,
 } from './services/firebaseAuthService.ts';
-import { getAppSettings, updateAppSettings } from './services/settingsService.ts';
+import {
+  getAppSettings,
+  getPublicBillingProfile,
+  updateAppSettings,
+} from './services/settingsService.ts';
 import {
   chargePaystackMpesa,
   createGatewayPaymentSession,
@@ -65,9 +69,24 @@ import {
 } from './services/inboundEmailService.ts';
 import {
   buildCommercialDocumentHtml,
+  buildExpenseReportHtml,
   generatePdfBufferFromHtml,
+  getApdfConfigStatus,
   type PdfClientDetails,
 } from './services/pdfService.ts';
+import {
+  emailCommercialDocument,
+  sendPaymentReceiptEmail,
+} from './services/billingEmailService.ts';
+import {
+  getExpenseReceiptPath,
+  getInvoiceLogoFilePath,
+  removeExpenseReceiptFile,
+  removeInvoiceLogoFile,
+  resolveDefaultLogoFilePath,
+  saveExpenseReceiptFile,
+  saveInvoiceLogoFile,
+} from './services/fileStorageService.ts';
 import {
   createCompanyExpense,
   deleteCompanyExpense,
@@ -518,7 +537,24 @@ export function createApiRouter(): Router {
       default_currency: settings.default_currency,
       default_tax_rate: settings.default_tax_rate,
       default_sla_hours: settings.default_sla_hours,
+      billing_profile: getPublicBillingProfile(settings),
+      apdf_configured: getApdfConfigStatus().configured,
     });
+  });
+
+  router.get('/branding/logo', (_req, res) => {
+    const settings = getAppSettings();
+    const customKey = settings.invoice_logo_storage_key?.trim();
+    const resolved =
+      (customKey ? getInvoiceLogoFilePath(customKey) : null) ||
+      resolveDefaultLogoFilePath();
+    if (!resolved) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', resolved.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.sendFile(resolved.filePath);
   });
 
   router.post('/auth/firebase-google', async (req, res) => {
@@ -1045,8 +1081,10 @@ export function createApiRouter(): Router {
     const fb = getFirebaseRuntimeStatus();
     const inbound = getInboundEmailConfigStatus();
     const paystack = getPaystackConfigStatus();
+    const apdf = getApdfConfigStatus();
     res.json({
       settings,
+      billing_profile: getPublicBillingProfile(settings),
       status: {
         firebase_configured: fb.firebase_configured,
         firebase_project_id: fb.firebase_project_id,
@@ -1057,6 +1095,7 @@ export function createApiRouter(): Router {
         paystack_configured: paystack.configured,
         paystack_mode: paystack.mode,
         paystack_webhook_url: paystack.webhook_url,
+        apdf_configured: apdf.configured,
       },
     });
   });
@@ -1066,9 +1105,11 @@ export function createApiRouter(): Router {
     const fb = getFirebaseRuntimeStatus();
     const inbound = getInboundEmailConfigStatus();
     const paystack = getPaystackConfigStatus();
+    const apdf = getApdfConfigStatus();
     broadcastEvent('settings:updated', { updated_at: updated.updated_at });
     res.json({
       settings: updated,
+      billing_profile: getPublicBillingProfile(updated),
       status: {
         firebase_configured: fb.firebase_configured,
         firebase_project_id: fb.firebase_project_id,
@@ -1079,7 +1120,44 @@ export function createApiRouter(): Router {
         paystack_configured: paystack.configured,
         paystack_mode: paystack.mode,
         paystack_webhook_url: paystack.webhook_url,
+        apdf_configured: apdf.configured,
       },
+    });
+  });
+
+  router.post('/settings/logo', requireRoles('Admin'), (req, res) => {
+    try {
+      const dataUrl = String(req.body?.data || req.body?.dataUrl || '');
+      const filename = req.body?.filename ? String(req.body.filename) : undefined;
+      const contentType = req.body?.contentType ? String(req.body.contentType) : undefined;
+      const current = getAppSettings();
+      const saved = saveInvoiceLogoFile({ dataUrlOrBase64: dataUrl, filename, contentType });
+      if (current.invoice_logo_storage_key) {
+        removeInvoiceLogoFile(current.invoice_logo_storage_key);
+      }
+      const updated = updateAppSettings({ invoice_logo_storage_key: saved.storageKey });
+      broadcastEvent('settings:updated', { updated_at: updated.updated_at });
+      res.json({
+        settings: updated,
+        billing_profile: getPublicBillingProfile(updated),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to upload invoice logo.',
+      });
+    }
+  });
+
+  router.delete('/settings/logo', requireRoles('Admin'), (_req, res) => {
+    const current = getAppSettings();
+    if (current.invoice_logo_storage_key) {
+      removeInvoiceLogoFile(current.invoice_logo_storage_key);
+    }
+    const updated = updateAppSettings({ invoice_logo_storage_key: '' });
+    broadcastEvent('settings:updated', { updated_at: updated.updated_at });
+    res.json({
+      settings: updated,
+      billing_profile: getPublicBillingProfile(updated),
     });
   });
 
@@ -1756,6 +1834,26 @@ export function createApiRouter(): Router {
       inventory_categories: Array.from(invCatMap.values()).sort(
         (a, b) => b.stock_value - a.stock_value,
       ),
+      ...(user.role === 'Admin' || user.role === 'Dispatcher'
+        ? (() => {
+            const expOverview = getExpenseManagerOverview({ preset: 'month' });
+            const periodLabel = new Date().toLocaleDateString('en-US', {
+              month: 'long',
+              year: 'numeric',
+            });
+            return {
+              profit_summary: {
+                period_label: periodLabel,
+                paid_in: expOverview.totals.paid_in,
+                project_expenses: expOverview.totals.project_expenses,
+                office_expenses: expOverview.totals.office_expenses,
+                total_expenses: expOverview.totals.total_expenses,
+                net_profit: expOverview.totals.net_profit,
+                profit_margin_pct: expOverview.totals.profit_margin_pct,
+              },
+            };
+          })()
+        : {}),
     });
   });
 
@@ -3306,6 +3404,13 @@ export function createApiRouter(): Router {
           { action: 'direct_sale', invoiceId: outcome.invId },
           outcome.resolvedClientId,
         );
+        const paymentId = Number(outcome.recordedPayment.id || 0);
+        if (paymentId > 0) {
+          void sendPaymentReceiptEmail({
+            paymentId,
+            invoiceId: outcome.invId,
+          }).catch(() => {});
+        }
       }
       broadcastEvent(
         'invoice:updated',
@@ -3460,6 +3565,54 @@ export function createApiRouter(): Router {
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Unable to generate invoice PDF via aPDF.io.',
+      });
+    }
+  });
+
+  router.post('/quotes/:id/email', requireRoles('Admin', 'Dispatcher'), async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid quote ID.' });
+      return;
+    }
+    try {
+      const result = await emailCommercialDocument({
+        kind: 'Quote',
+        id,
+        recipientEmail: req.body?.recipient_email ? String(req.body.recipient_email) : undefined,
+        cc: req.body?.cc ?? null,
+        subject: req.body?.subject ? String(req.body.subject) : undefined,
+        message: req.body?.message ? String(req.body.message) : undefined,
+        actorName: req.user!.name,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to email quote.',
+      });
+    }
+  });
+
+  router.post('/invoices/:id/email', requireRoles('Admin', 'Dispatcher'), async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid invoice ID.' });
+      return;
+    }
+    try {
+      const result = await emailCommercialDocument({
+        kind: 'Invoice',
+        id,
+        recipientEmail: req.body?.recipient_email ? String(req.body.recipient_email) : undefined,
+        cc: req.body?.cc ?? null,
+        subject: req.body?.subject ? String(req.body.subject) : undefined,
+        message: req.body?.message ? String(req.body.message) : undefined,
+        actorName: req.user!.name,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to email invoice.',
       });
     }
   });
@@ -6015,6 +6168,197 @@ export function createApiRouter(): Router {
     }
     broadcastEvent('expenses:updated', { expenseId: id });
     res.json({ ok: true });
+  });
+
+  router.post('/expenses/:id/receipt', requireRoles('Admin', 'Dispatcher'), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid expense ID.' });
+      return;
+    }
+    const existing = db
+      .prepare('SELECT id, receipt_storage_key FROM company_expenses WHERE id = ?')
+      .get(id) as { id: number; receipt_storage_key?: string } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Expense not found.' });
+      return;
+    }
+    try {
+      const saved = saveExpenseReceiptFile({
+        dataUrlOrBase64: String(req.body?.data || req.body?.dataUrl || ''),
+        filename: req.body?.filename ? String(req.body.filename) : undefined,
+        contentType: req.body?.contentType ? String(req.body.contentType) : undefined,
+      });
+      if (existing.receipt_storage_key) {
+        removeExpenseReceiptFile(existing.receipt_storage_key);
+      }
+      db.prepare(
+        `UPDATE company_expenses
+         SET receipt_storage_key = ?, receipt_filename = ?, receipt_content_type = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(saved.storageKey, saved.filename, saved.contentType, new Date().toISOString(), id);
+      const updated = db
+        .prepare(
+          `SELECT ce.*, p.project_code, p.title as project_title
+           FROM company_expenses ce
+           LEFT JOIN projects p ON p.id = ce.project_id
+           WHERE ce.id = ?`,
+        )
+        .get(id);
+      broadcastEvent('expenses:updated', { expenseId: id });
+      res.json({ item: updated });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to upload receipt file.',
+      });
+    }
+  });
+
+  router.get('/expenses/:id/receipt', requireRoles('Admin', 'Dispatcher'), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid expense ID.' });
+      return;
+    }
+    const row = db
+      .prepare(
+        'SELECT receipt_storage_key, receipt_filename, receipt_content_type FROM company_expenses WHERE id = ?',
+      )
+      .get(id) as
+      | { receipt_storage_key?: string; receipt_filename?: string; receipt_content_type?: string }
+      | undefined;
+    if (!row || !row.receipt_storage_key) {
+      res.status(404).json({ error: 'No receipt attached to this expense.' });
+      return;
+    }
+    const filePath = getExpenseReceiptPath(row.receipt_storage_key);
+    if (!filePath) {
+      res.status(404).json({ error: 'Receipt file not found on storage.' });
+      return;
+    }
+    const safeName = String(row.receipt_filename || row.receipt_storage_key).replace(
+      /[^a-zA-Z0-9._-]/g,
+      '_',
+    );
+    const asDownload = req.query.download === '1';
+    res.setHeader('Content-Type', row.receipt_content_type || 'application/octet-stream');
+    res.setHeader(
+      'Content-Disposition',
+      `${asDownload ? 'attachment' : 'inline'}; filename="${safeName}"`,
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(filePath);
+  });
+
+  router.delete('/expenses/:id/receipt', requireRoles('Admin', 'Dispatcher'), (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid expense ID.' });
+      return;
+    }
+    const existing = db
+      .prepare('SELECT id, receipt_storage_key FROM company_expenses WHERE id = ?')
+      .get(id) as { id: number; receipt_storage_key?: string } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Expense not found.' });
+      return;
+    }
+    if (existing.receipt_storage_key) {
+      removeExpenseReceiptFile(existing.receipt_storage_key);
+    }
+    db.prepare(
+      `UPDATE company_expenses
+       SET receipt_storage_key = '', receipt_filename = '', receipt_content_type = '', updated_at = ?
+       WHERE id = ?`,
+    ).run(new Date().toISOString(), id);
+    broadcastEvent('expenses:updated', { expenseId: id });
+    res.json({ ok: true });
+  });
+
+  router.get('/expenses/export/csv', requireRoles('Admin', 'Dispatcher'), (req, res) => {
+    const preset = typeof req.query.preset === 'string' ? req.query.preset : 'month';
+    const start_date = typeof req.query.start_date === 'string' ? req.query.start_date : undefined;
+    const end_date = typeof req.query.end_date === 'string' ? req.query.end_date : undefined;
+    const overview = getExpenseManagerOverview({ preset, start_date, end_date });
+
+    const escapeCsvCell = (val: unknown): string => {
+      let s = String(val ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) {
+        s = `'${s}`;
+      }
+      if (/[",\r\n]/.test(s)) {
+        return `"${s.replace(/"/g, '""')}"`;
+      }
+      return s;
+    };
+
+    const header = [
+      'Date',
+      'Code',
+      'Scope',
+      'Project',
+      'Category',
+      'Description',
+      'Vendor / Payee',
+      'Quantity',
+      'Unit Cost',
+      'Total Amount',
+      'Payment Method',
+      'Receipt Ref',
+      'Has Receipt File',
+      'Logged By',
+    ];
+
+    const rows = overview.expenses.map((item) => [
+      item.incurred_date,
+      item.code,
+      item.source === 'project' ? 'Project' : 'Office',
+      item.project_code ? `${item.project_code} - ${item.project_title || ''}` : '',
+      item.category,
+      item.description,
+      item.vendor_or_payee,
+      item.quantity,
+      item.unit_cost.toFixed(2),
+      item.total_amount.toFixed(2),
+      item.payment_method,
+      item.receipt_reference,
+      item.receipt_storage_key ? 'Yes' : 'No',
+      item.logged_by,
+    ]);
+
+    const csvLines = [header, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
+    const safePreset = String(overview.range.preset || 'month').replace(/[^a-zA-Z0-9_-]/g, '_');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="expenses-${safePreset}.csv"`,
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(`\uFEFF${csvLines}`);
+  });
+
+  router.get('/expenses/export/pdf', requireRoles('Admin', 'Dispatcher'), async (req, res) => {
+    const preset = typeof req.query.preset === 'string' ? req.query.preset : 'month';
+    const start_date = typeof req.query.start_date === 'string' ? req.query.start_date : undefined;
+    const end_date = typeof req.query.end_date === 'string' ? req.query.end_date : undefined;
+    try {
+      const overview = getExpenseManagerOverview({ preset, start_date, end_date });
+      const settings = getAppSettings();
+      const html = buildExpenseReportHtml(overview, settings);
+      const pdfBuffer = await generatePdfBufferFromHtml(html);
+      const safePreset = String(overview.range.preset || 'month').replace(/[^a-zA-Z0-9_-]/g, '_');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="expense-profit-report-${safePreset}.pdf"`,
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(pdfBuffer);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to generate expense report PDF.',
+      });
+    }
   });
 
   return router;

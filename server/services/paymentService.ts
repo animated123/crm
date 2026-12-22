@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { db, getNextSequentialCode, runInTransaction } from '../db.ts';
 import { broadcastEvent } from '../realtime.ts';
 import { getAppSettings } from './settingsService.ts';
+import { sendPaymentReceiptEmail } from './billingEmailService.ts';
 import type {
   InvoiceRecord,
   PaymentRecord,
@@ -108,6 +109,10 @@ export function recordPaymentAndUpdateInvoice(input: RecordPaymentInput): {
     },
     result.invoice.client_id,
   );
+  void sendPaymentReceiptEmail({
+    paymentId: result.payment.id,
+    invoiceId: result.invoice.id,
+  }).catch(() => {});
   return result;
 }
 
@@ -667,6 +672,10 @@ export function settlePaystackDataInDb(
       },
       bp.invoice.client_id,
     );
+    void sendPaymentReceiptEmail({
+      paymentId: bp.payment.id,
+      invoiceId: bp.invoice.id,
+    }).catch(() => {});
   }
 
   return outcome;
@@ -1001,6 +1010,10 @@ export function verifyManualMpesaDeposit(input: {
       },
       outcome.invoice.client_id,
     );
+    void sendPaymentReceiptEmail({
+      paymentId: outcome.payment.id,
+      invoiceId: outcome.invoice.id,
+    }).catch(() => {});
   }
 
   return outcome;

@@ -64,7 +64,7 @@ export function createExpressApp(options: CreateExpressAppOptions = {}): express
 
   app.use(
     express.json({
-      limit: '8mb',
+      limit: '12mb',
       verify: (req, _res, buf) => {
         (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
       },

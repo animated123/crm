@@ -1,37 +1,30 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import type {
   AppSettingsRecord,
   CommercialLineItem,
+  ExpenseManagerOverview,
   InvoiceRecord,
   QuoteRecord,
 } from '../../shared/types.ts';
+import {
+  getInvoiceLogoFilePath,
+  resolveDefaultLogoFilePath,
+} from './fileStorageService.ts';
 
 const APDF_BASE_URL = 'https://apdf.io/api';
 
-let cachedLogoDataUri: string | null = null;
-
-function getEmbeddedLogoDataUri(): string {
-  if (cachedLogoDataUri !== null) {
-    return cachedLogoDataUri;
+export function getEmbeddedLogoDataUri(settings?: Partial<AppSettingsRecord>): string {
+  const customKey = settings?.invoice_logo_storage_key?.trim();
+  const resolved =
+    (customKey ? getInvoiceLogoFilePath(customKey) : null) ||
+    resolveDefaultLogoFilePath();
+  if (!resolved) return '';
+  try {
+    const bytes = fs.readFileSync(resolved.filePath);
+    return `data:${resolved.contentType};base64,${bytes.toString('base64')}`;
+  } catch {
+    return '';
   }
-  const candidates = [
-    path.resolve(process.cwd(), 'public', 'images', 'Logo_new.png'),
-    path.resolve(process.cwd(), 'images', 'Logo_new.png'),
-  ];
-  for (const filePath of candidates) {
-    try {
-      if (fs.existsSync(filePath)) {
-        const bytes = fs.readFileSync(filePath);
-        cachedLogoDataUri = `data:image/png;base64,${bytes.toString('base64')}`;
-        return cachedLogoDataUri;
-      }
-    } catch {
-      // Try next candidate
-    }
-  }
-  cachedLogoDataUri = '';
-  return cachedLogoDataUri;
 }
 
 export function getApdfApiKey(): string {
@@ -204,11 +197,25 @@ export function buildCommercialDocumentHtml(params: {
       : (doc as QuoteRecord).valid_until;
   const taxRate = Number(doc.tax_rate || 0);
   const totalInWords = numberToCurrencyWords(doc.total_amount, currency);
-  const logoDataUri = getEmbeddedLogoDataUri();
+  const logoDataUri = getEmbeddedLogoDataUri(settings);
   const issuerName =
-    settings.company_name === 'Codexict CRM'
+    settings.company_legal_name?.trim() ||
+    (settings.company_name === 'Codexict CRM'
       ? 'Codexict Solutions Ltd'
-      : settings.company_name;
+      : settings.company_name);
+  const addr1 = settings.company_address_line1?.trim() || 'Nairobi,';
+  const addr2 = settings.company_address_line2?.trim() || 'Kenya - 05000';
+  const companyVat = settings.company_vat_number?.trim() || '';
+  const companyEmail = settings.company_email?.trim() || '';
+  const companyPhone = settings.company_phone?.trim() || '';
+  const bankAccountName = settings.bank_account_name?.trim() || '';
+  const bankAccountNumber = settings.bank_account_number?.trim() || '';
+  const bankSwiftCode = settings.bank_swift_code?.trim() || '';
+  const bankName = settings.bank_name?.trim() || '';
+  const bankBranch = settings.bank_branch?.trim() || '';
+  const hasBankDetails = Boolean(
+    bankAccountName || bankAccountNumber || bankSwiftCode || bankName || bankBranch,
+  );
 
   const clientName = doc.client_name || client.name || 'Client';
   const billingAddress =
@@ -572,7 +579,7 @@ export function buildCommercialDocumentHtml(params: {
         </table>
       </div>
       <div class="header-right">
-        ${logoDataUri ? `<img src="${logoDataUri}" alt="Codexict Logo" class="logo-img" />` : ''}
+        ${logoDataUri ? `<img src="${logoDataUri}" alt="${escapeHtml(issuerName)}" class="logo-img" />` : ''}
         <div class="status-line">Status: <strong>${escapeHtml(doc.status)}</strong></div>
       </div>
     </div>
@@ -581,11 +588,11 @@ export function buildCommercialDocumentHtml(params: {
       <div class="card-cell">
         <div class="card-heading">Billed By</div>
         <div class="card-strong">${escapeHtml(issuerName)}</div>
-        <div>Nairobi,</div>
-        <div>Kenya - 05000</div>
-        <div><span class="card-strong">VAT Number:</span> P051791671L</div>
-        <div><span class="card-strong">Email:</span> service@codexict.co.ke</div>
-        <div><span class="card-strong">Phone:</span> +254 752 269300</div>
+        ${addr1 ? `<div>${escapeHtml(addr1)}</div>` : ''}
+        ${addr2 ? `<div>${escapeHtml(addr2)}</div>` : ''}
+        ${companyVat ? `<div><span class="card-strong">VAT Number:</span> ${escapeHtml(companyVat)}</div>` : ''}
+        ${companyEmail ? `<div><span class="card-strong">Email:</span> ${escapeHtml(companyEmail)}</div>` : ''}
+        ${companyPhone ? `<div><span class="card-strong">Phone:</span> ${escapeHtml(companyPhone)}</div>` : ''}
       </div>
       <div class="card-cell">
         <div class="card-heading">Billed To</div>
@@ -627,31 +634,20 @@ export function buildCommercialDocumentHtml(params: {
       <div class="lower-grid">
         <div class="lower-left">
           <div class="words-line">Total (in words) : ${escapeHtml(totalInWords)}</div>
-          <div class="bank-card">
+          ${
+            hasBankDetails
+              ? `<div class="bank-card">
             <div class="bank-title">Bank Details</div>
             <table class="bank-table">
-              <tr>
-                <td class="bank-key">Account Name</td>
-                <td>CODEXICT SOLUTIONS</td>
-              </tr>
-              <tr>
-                <td class="bank-key">Account Number</td>
-                <td class="mono">1330131681</td>
-              </tr>
-              <tr>
-                <td class="bank-key">SWIFT Code</td>
-                <td class="mono">KCBLKENX108</td>
-              </tr>
-              <tr>
-                <td class="bank-key">Bank</td>
-                <td>KENYA COMMERCIAL BANK</td>
-              </tr>
-              <tr>
-                <td class="bank-key">Branch Name</td>
-                <td>THIKA</td>
-              </tr>
+              ${bankAccountName ? `<tr><td class="bank-key">Account Name</td><td>${escapeHtml(bankAccountName)}</td></tr>` : ''}
+              ${bankAccountNumber ? `<tr><td class="bank-key">Account Number</td><td class="mono">${escapeHtml(bankAccountNumber)}</td></tr>` : ''}
+              ${bankSwiftCode ? `<tr><td class="bank-key">SWIFT Code</td><td class="mono">${escapeHtml(bankSwiftCode)}</td></tr>` : ''}
+              ${bankName ? `<tr><td class="bank-key">Bank</td><td>${escapeHtml(bankName)}</td></tr>` : ''}
+              ${bankBranch ? `<tr><td class="bank-key">Branch Name</td><td>${escapeHtml(bankBranch)}</td></tr>` : ''}
             </table>
-          </div>
+          </div>`
+              : ''
+          }
         </div>
         <div class="lower-right">
           <div class="sum-row">
@@ -673,6 +669,191 @@ export function buildCommercialDocumentHtml(params: {
     </div>
     ${notesHtml}
   </div>
+</body>
+</html>`;
+}
+
+export function buildExpenseReportHtml(
+  overview: ExpenseManagerOverview,
+  settings: AppSettingsRecord,
+): string {
+  const currency = settings.default_currency || 'KES';
+  const issuerName =
+    settings.company_legal_name?.trim() || settings.company_name || 'Codexict Solutions Ltd';
+  const logoDataUri = getEmbeddedLogoDataUri(settings);
+  const rangeLabel =
+    overview.range.start_date && overview.range.end_date
+      ? `${overview.range.start_date} to ${overview.range.end_date}`
+      : overview.range.preset === 'all'
+        ? 'All Time'
+        : overview.range.preset;
+  const generatedOn = new Date().toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+
+  const projectRowsHtml =
+    overview.project_rows.length === 0
+      ? `<tr><td colspan="6" style="text-align:center;color:#64748b;padding:12px;">No projects recorded.</td></tr>`
+      : overview.project_rows
+          .map(
+            (p) => `
+          <tr>
+            <td><strong>${escapeHtml(p.project_code)}</strong><div class="sub">${escapeHtml(p.title)}</div></td>
+            <td>${escapeHtml(p.client_name)}</td>
+            <td class="num">${escapeHtml(formatCurrencyForPdf(p.paid_in_total, currency))}</td>
+            <td class="num">${escapeHtml(formatCurrencyForPdf(p.project_expenses_total, currency))}</td>
+            <td class="num ${p.net_profit_total < 0 ? 'neg' : 'pos'}">${escapeHtml(formatCurrencyForPdf(p.net_profit_total, currency))}</td>
+            <td class="num">${escapeHtml(formatCurrencyForPdf(p.balance_due, currency))}</td>
+          </tr>`,
+          )
+          .join('');
+
+  const monthlyRowsHtml = overview.monthly_breakdown
+    .map(
+      (m) => `
+      <tr>
+        <td><strong>${escapeHtml(m.period_label)}</strong></td>
+        <td class="num">${escapeHtml(formatCurrencyForPdf(m.paid_in, currency))}</td>
+        <td class="num">${escapeHtml(formatCurrencyForPdf(m.project_expenses, currency))}</td>
+        <td class="num">${escapeHtml(formatCurrencyForPdf(m.office_expenses, currency))}</td>
+        <td class="num">${escapeHtml(formatCurrencyForPdf(m.total_expenses, currency))}</td>
+        <td class="num ${m.net_profit < 0 ? 'neg' : 'pos'}">${escapeHtml(formatCurrencyForPdf(m.net_profit, currency))}</td>
+      </tr>`,
+    )
+    .join('');
+
+  const expenseRowsHtml =
+    overview.expenses.length === 0
+      ? `<tr><td colspan="6" style="text-align:center;color:#64748b;padding:12px;">No expenses recorded in this period.</td></tr>`
+      : overview.expenses
+          .map(
+            (e) => `
+          <tr>
+            <td>${escapeHtml(e.incurred_date)}</td>
+            <td><strong>${escapeHtml(e.code)}</strong><div class="sub">${escapeHtml(e.source === 'project' ? e.project_code || 'Project' : 'Office')}</div></td>
+            <td>${escapeHtml(e.category)}</td>
+            <td>${escapeHtml(e.description)}${e.vendor_or_payee ? `<div class="sub">${escapeHtml(e.vendor_or_payee)}</div>` : ''}</td>
+            <td>${escapeHtml(e.payment_method)}</td>
+            <td class="num">${escapeHtml(formatCurrencyForPdf(e.total_amount, currency))}</td>
+          </tr>`,
+          )
+          .join('');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Expense &amp; Profit Report</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 8px 6px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 10.5px;
+      color: #1e293b;
+      line-height: 1.4;
+    }
+    .hdr { display: table; width: 100%; margin-bottom: 16px; border-bottom: 2px solid #0f172a; padding-bottom: 10px; }
+    .hdr-l { display: table-cell; vertical-align: top; }
+    .hdr-r { display: table-cell; vertical-align: top; text-align: right; }
+    h1 { margin: 0 0 4px 0; font-size: 20px; font-weight: 700; color: #0f172a; }
+    .meta { color: #64748b; font-size: 10px; }
+    .logo-img { height: 42px; width: auto; max-width: 180px; object-fit: contain; }
+    .kpi-grid { display: table; width: 100%; table-layout: fixed; border-spacing: 8px 0; margin: 0 -8px 16px -8px; }
+    .kpi { display: table-cell; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 5px; padding: 9px 10px; vertical-align: top; }
+    .kpi-label { font-size: 9px; text-transform: uppercase; letter-spacing: 0.05em; color: #475569; margin-bottom: 3px; }
+    .kpi-val { font-size: 13.5px; font-weight: 700; color: #0f172a; font-variant-numeric: tabular-nums; }
+    .kpi-val.pos { color: #047857; }
+    .kpi-val.neg { color: #b91c1c; }
+    .section-title { font-size: 12px; font-weight: 700; color: #0f172a; margin: 16px 0 6px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 9.5px; }
+    thead tr { background: #2D3540; color: #ffffff; }
+    th { text-align: left; padding: 6px 8px; font-weight: 600; }
+    td { padding: 6px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+    tbody tr:nth-child(even) { background: #f8fafc; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .sub { font-size: 8.5px; color: #64748b; }
+    .pos { color: #047857; font-weight: 600; }
+    .neg { color: #b91c1c; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div class="hdr-l">
+      <h1>Expense &amp; Profit Report</h1>
+      <div class="meta">${escapeHtml(issuerName)} &middot; Period: ${escapeHtml(rangeLabel)} &middot; Generated ${escapeHtml(generatedOn)}</div>
+    </div>
+    <div class="hdr-r">
+      ${logoDataUri ? `<img src="${logoDataUri}" alt="${escapeHtml(issuerName)}" class="logo-img" />` : ''}
+    </div>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-label">Paid In</div>
+      <div class="kpi-val">${escapeHtml(formatCurrencyForPdf(overview.totals.paid_in, currency))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Project Spend</div>
+      <div class="kpi-val">${escapeHtml(formatCurrencyForPdf(overview.totals.project_expenses, currency))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Office Overhead</div>
+      <div class="kpi-val">${escapeHtml(formatCurrencyForPdf(overview.totals.office_expenses, currency))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Net Profit (${escapeHtml(overview.totals.profit_margin_pct)}%)</div>
+      <div class="kpi-val ${overview.totals.net_profit < 0 ? 'neg' : 'pos'}">${escapeHtml(formatCurrencyForPdf(overview.totals.net_profit, currency))}</div>
+    </div>
+  </div>
+
+  <div class="section-title">Project Spend vs. Paid-In (All Time)</div>
+  <table>
+    <thead>
+      <tr>
+        <th>Project</th>
+        <th>Client</th>
+        <th class="num">Paid In</th>
+        <th class="num">Project Spend</th>
+        <th class="num">Net Profit</th>
+        <th class="num">Balance Due</th>
+      </tr>
+    </thead>
+    <tbody>${projectRowsHtml}</tbody>
+  </table>
+
+  <div class="section-title">Monthly Profit Breakdown</div>
+  <table>
+    <thead>
+      <tr>
+        <th>Month</th>
+        <th class="num">Paid In</th>
+        <th class="num">Project Spend</th>
+        <th class="num">Office Overhead</th>
+        <th class="num">Total Expenses</th>
+        <th class="num">Net Profit</th>
+      </tr>
+    </thead>
+    <tbody>${monthlyRowsHtml}</tbody>
+  </table>
+
+  <div class="section-title">Itemized Expense Ledger (${escapeHtml(rangeLabel)})</div>
+  <table>
+    <thead>
+      <tr>
+        <th>Date</th>
+        <th>Code / Scope</th>
+        <th>Category</th>
+        <th>Description / Vendor</th>
+        <th>Method</th>
+        <th class="num">Amount</th>
+      </tr>
+    </thead>
+    <tbody>${expenseRowsHtml}</tbody>
+  </table>
 </body>
 </html>`;
 }

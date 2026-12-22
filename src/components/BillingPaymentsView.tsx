@@ -8,6 +8,7 @@ import {
   FileDown,
   FileText,
   Loader2,
+  Mail,
   Plus,
   Printer,
   RefreshCw,
@@ -118,6 +119,7 @@ function numberToCurrencyWords(
   return `${integerToWords(whole)} ${major} ONLY`;
 }
 import type {
+  BillingProfile,
   ClientRecord,
   CommercialLineItem,
   InvoiceRecord,
@@ -139,6 +141,8 @@ interface BillingPaymentsViewProps {
   invoices: InvoiceRecord[];
   payments: PaymentRecord[];
   companyName?: string;
+  billingProfile?: BillingProfile;
+  apdfConfigured?: boolean;
   paystackNotice?: { type: 'ok' | 'err' | 'info'; text: string } | null;
   onDismissPaystackNotice?: () => void;
   onOpenPaystackSettings?: () => void;
@@ -153,7 +157,9 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   quotes,
   invoices,
   payments,
-  companyName = 'Codexict CRM',
+  companyName = 'Codexict Solutions Ltd',
+  billingProfile,
+  apdfConfigured = false,
   paystackNotice = null,
   onDismissPaystackNotice,
   onOpenPaystackSettings,
@@ -182,6 +188,90 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   const [pdfModalError, setPdfModalError] = useState<string | null>(null);
   const [printModeHint, setPrintModeHint] = useState<'print' | 'pdf'>('print');
   const printTimerRef = useRef<number | null>(null);
+  const [emailDoc, setEmailDoc] = useState<{
+    kind: 'Invoice' | 'Quote';
+    data: InvoiceRecord | QuoteRecord;
+  } | null>(null);
+  const [emailTo, setEmailTo] = useState('');
+  const [emailCc, setEmailCc] = useState('');
+  const [emailSubject, setEmailSubject] = useState('');
+  const [emailMessage, setEmailMessage] = useState('');
+  const [emailSending, setEmailSending] = useState(false);
+  const [emailError, setEmailError] = useState<string | null>(null);
+
+  const resolvedBilling: BillingProfile = {
+    company_legal_name:
+      billingProfile?.company_legal_name?.trim() ||
+      (companyName === 'Codexict CRM' ? 'Codexict Solutions Ltd' : companyName),
+    company_address_line1: billingProfile?.company_address_line1 ?? 'Nairobi,',
+    company_address_line2: billingProfile?.company_address_line2 ?? 'Kenya - 05000',
+    company_vat_number: billingProfile?.company_vat_number ?? 'P051791671L',
+    company_email: billingProfile?.company_email ?? 'service@codexict.co.ke',
+    company_phone: billingProfile?.company_phone ?? '+254 752 269300',
+    bank_account_name: billingProfile?.bank_account_name ?? 'CODEXICT SOLUTIONS',
+    bank_account_number: billingProfile?.bank_account_number ?? '1330131681',
+    bank_swift_code: billingProfile?.bank_swift_code ?? 'KCBLKENX108',
+    bank_name: billingProfile?.bank_name ?? 'KENYA COMMERCIAL BANK',
+    bank_branch: billingProfile?.bank_branch ?? 'THIKA',
+    invoice_logo_url: billingProfile?.invoice_logo_url || '/images/Logo_new.png',
+    auto_send_payment_receipts: billingProfile?.auto_send_payment_receipts ?? true,
+  };
+
+  function openEmailDocModal(kind: 'Invoice' | 'Quote', doc: InvoiceRecord | QuoteRecord) {
+    const matchedClient = clients.find((c) => c.id === doc.client_id);
+    const defaultTo = ('client_email' in doc && doc.client_email) || matchedClient?.email || '';
+    const num =
+      kind === 'Invoice'
+        ? (doc as InvoiceRecord).invoice_number
+        : (doc as QuoteRecord).quote_number;
+    setEmailDoc({ kind, data: doc });
+    setEmailTo(defaultTo);
+    setEmailCc('');
+    setEmailSubject(`${kind} ${num} from ${resolvedBilling.company_legal_name} — ${doc.title}`);
+    setEmailMessage(
+      `Please find your ${kind.toLowerCase()} ${num} for "${doc.title}". Let us know if you have any questions.`,
+    );
+    setEmailError(null);
+  }
+
+  async function handleSendEmailDoc(e: React.FormEvent) {
+    e.preventDefault();
+    if (!emailDoc) return;
+    setEmailSending(true);
+    setEmailError(null);
+    setLocalSuccess(null);
+    try {
+      const endpoint =
+        emailDoc.kind === 'Invoice'
+          ? `/invoices/${emailDoc.data.id}/email`
+          : `/quotes/${emailDoc.data.id}/email`;
+      const resp = await apiFetch<{
+        pdf_attached: boolean;
+        recipient_email: string;
+        warning?: string;
+        log: { delivery_status: string };
+      }>(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({
+          recipient_email: emailTo.trim(),
+          cc: emailCc.trim(),
+          subject: emailSubject.trim(),
+          message: emailMessage.trim(),
+        }),
+      });
+      setEmailDoc(null);
+      const statusLabel = resp.log?.delivery_status || 'Queued';
+      const attachText = resp.pdf_attached ? 'with PDF attached' : 'as formatted HTML';
+      setLocalSuccess(
+        `${emailDoc.kind} emailed to ${resp.recipient_email} ${attachText} (${statusLabel}).${resp.warning ? ` ${resp.warning}` : ''}`,
+      );
+      await onRefreshAll();
+    } catch (err) {
+      setEmailError(err instanceof Error ? err.message : 'Unable to send email.');
+    } finally {
+      setEmailSending(false);
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -1107,6 +1197,17 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                         )}
                         {downloadingPdfKey === `Invoice-${inv.id}` ? 'Generating...' : 'Download PDF'}
                       </button>
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => openEmailDocModal('Invoice', inv)}
+                          title="Email invoice to client"
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          <Mail className="h-3 w-3" />
+                          Email
+                        </button>
+                      )}
                       {inv.balance_due > 0 && canManage && (
                         <>
                           <button
@@ -1219,6 +1320,17 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                         )}
                         {downloadingPdfKey === `Quote-${q.id}` ? 'Generating...' : 'Download PDF'}
                       </button>
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => openEmailDocModal('Quote', q)}
+                          title="Email quote to client"
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          <Mail className="h-3 w-3" />
+                          Email
+                        </button>
+                      )}
                       {q.status === 'Draft' && canManage && (
                         <button
                           type="button"
@@ -1977,6 +2089,16 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                         ? 'Generating PDF...'
                         : 'Download PDF'}
                     </button>
+                    {canManage && (
+                      <button
+                        type="button"
+                        onClick={() => openEmailDocModal(printDoc.kind, printDoc.data)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Mail className="h-3.5 w-3.5" />
+                        Email PDF
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -2032,8 +2154,8 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
 
                     <div className="flex flex-col items-end gap-2">
                       <img
-                        src="/images/Logo_new.png"
-                        alt="Codexict Logo"
+                        src={resolvedBilling.invoice_logo_url}
+                        alt={resolvedBilling.company_legal_name}
                         className="h-16 w-auto max-w-[230px] object-contain"
                       />
                       <span className="text-[11px] font-medium text-slate-500">
@@ -2049,19 +2171,32 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                         Billed By
                       </div>
                       <div className="font-bold text-slate-900">
-                        {companyName === 'Codexict CRM' ? 'Codexict Solutions Ltd' : companyName}
+                        {resolvedBilling.company_legal_name}
                       </div>
-                      <div>Nairobi,</div>
-                      <div>Kenya - 05000</div>
-                      <div>
-                        <span className="font-bold text-slate-900">VAT Number:</span> P051791671L
-                      </div>
-                      <div>
-                        <span className="font-bold text-slate-900">Email:</span> service@codexict.co.ke
-                      </div>
-                      <div>
-                        <span className="font-bold text-slate-900">Phone:</span> +254 752 269300
-                      </div>
+                      {resolvedBilling.company_address_line1 && (
+                        <div>{resolvedBilling.company_address_line1}</div>
+                      )}
+                      {resolvedBilling.company_address_line2 && (
+                        <div>{resolvedBilling.company_address_line2}</div>
+                      )}
+                      {resolvedBilling.company_vat_number && (
+                        <div>
+                          <span className="font-bold text-slate-900">VAT Number:</span>{' '}
+                          {resolvedBilling.company_vat_number}
+                        </div>
+                      )}
+                      {resolvedBilling.company_email && (
+                        <div>
+                          <span className="font-bold text-slate-900">Email:</span>{' '}
+                          {resolvedBilling.company_email}
+                        </div>
+                      )}
+                      {resolvedBilling.company_phone && (
+                        <div>
+                          <span className="font-bold text-slate-900">Phone:</span>{' '}
+                          {resolvedBilling.company_phone}
+                        </div>
+                      )}
                     </div>
 
                     <div className="rounded-md bg-[#E2E4E7] p-5 text-xs leading-relaxed text-slate-700">
@@ -2147,7 +2282,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                   {/* Middle & Lower Summary with Subtle Logo Watermark */}
                   <div className="relative pt-2">
                     <img
-                      src="/images/Logo_new.png"
+                      src={resolvedBilling.invoice_logo_url}
                       alt=""
                       aria-hidden="true"
                       className="pointer-events-none absolute inset-x-0 top-4 mx-auto h-40 w-auto select-none object-contain opacity-[0.06]"
@@ -2160,27 +2295,51 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                           Total (in words) : {totalInWords}
                         </div>
 
-                        <div className="rounded-md bg-[#E2E4E7]/90 p-5 text-xs text-slate-800">
-                          <div className="mb-3 text-[15px] font-normal text-slate-700">
-                            Bank Details
+                        {(resolvedBilling.bank_account_name ||
+                          resolvedBilling.bank_account_number ||
+                          resolvedBilling.bank_name) && (
+                          <div className="rounded-md bg-[#E2E4E7]/90 p-5 text-xs text-slate-800">
+                            <div className="mb-3 text-[15px] font-normal text-slate-700">
+                              Bank Details
+                            </div>
+                            <div className="grid grid-cols-[125px_1fr] gap-y-2">
+                              {resolvedBilling.bank_account_name && (
+                                <>
+                                  <span className="font-bold text-slate-900">Account Name</span>
+                                  <span>{resolvedBilling.bank_account_name}</span>
+                                </>
+                              )}
+                              {resolvedBilling.bank_account_number && (
+                                <>
+                                  <span className="font-bold text-slate-900">Account Number</span>
+                                  <span className="font-mono">
+                                    {resolvedBilling.bank_account_number}
+                                  </span>
+                                </>
+                              )}
+                              {resolvedBilling.bank_swift_code && (
+                                <>
+                                  <span className="font-bold text-slate-900">SWIFT Code</span>
+                                  <span className="font-mono">
+                                    {resolvedBilling.bank_swift_code}
+                                  </span>
+                                </>
+                              )}
+                              {resolvedBilling.bank_name && (
+                                <>
+                                  <span className="font-bold text-slate-900">Bank</span>
+                                  <span>{resolvedBilling.bank_name}</span>
+                                </>
+                              )}
+                              {resolvedBilling.bank_branch && (
+                                <>
+                                  <span className="font-bold text-slate-900">Branch Name</span>
+                                  <span>{resolvedBilling.bank_branch}</span>
+                                </>
+                              )}
+                            </div>
                           </div>
-                          <div className="grid grid-cols-[125px_1fr] gap-y-2">
-                            <span className="font-bold text-slate-900">Account Name</span>
-                            <span>CODEXICT SOLUTIONS</span>
-
-                            <span className="font-bold text-slate-900">Account Number</span>
-                            <span className="font-mono">1330131681</span>
-
-                            <span className="font-bold text-slate-900">SWIFT Code</span>
-                            <span className="font-mono">KCBLKENX108</span>
-
-                            <span className="font-bold text-slate-900">Bank</span>
-                            <span>KENYA COMMERCIAL BANK</span>
-
-                            <span className="font-bold text-slate-900">Branch Name</span>
-                            <span>THIKA</span>
-                          </div>
-                        </div>
+                        )}
                       </div>
 
                       {/* Right: Totals Breakdown */}
@@ -2368,7 +2527,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
 
                   <div className="flex items-center justify-between border-t border-slate-200 pt-4 text-[11px] text-slate-500">
                     <span>Prepared by {printDoc.data.created_by}</span>
-                    <span>Thank you for your business &middot; {companyName === 'Codexict CRM' ? 'Codexict Solutions Ltd' : companyName}</span>
+                    <span>Thank you for your business &middot; {resolvedBilling.company_legal_name}</span>
                   </div>
                 </div>
               </div>
@@ -3547,6 +3706,112 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                     : saleRecordPayment
                       ? 'Complete Sale & Generate Paid Invoice'
                       : 'Generate Sale Invoice'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Email Invoice / Quote Modal */}
+      {emailDoc && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  Email {emailDoc.kind}{' '}
+                  {emailDoc.kind === 'Invoice'
+                    ? (emailDoc.data as InvoiceRecord).invoice_number
+                    : (emailDoc.data as QuoteRecord).quote_number}
+                </h3>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  {apdfConfigured
+                    ? 'A real PDF generated via aPDF.io will be attached to this email.'
+                    : 'APDF_API_KEY is not configured; a formatted HTML document email will be sent.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEmailDoc(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSendEmailDoc(e)} className="space-y-3.5 p-6 text-xs">
+              {emailError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 font-medium text-red-700">
+                  {emailError}
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Recipient Email</label>
+                <input
+                  type="email"
+                  required
+                  value={emailTo}
+                  onChange={(e) => setEmailTo(e.target.value)}
+                  placeholder="billing@client.co.ke"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">
+                  CC (Optional, comma-separated)
+                </label>
+                <input
+                  type="text"
+                  value={emailCc}
+                  onChange={(e) => setEmailCc(e.target.value)}
+                  placeholder="accounts@client.co.ke"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Subject</label>
+                <input
+                  type="text"
+                  required
+                  value={emailSubject}
+                  onChange={(e) => setEmailSubject(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Message</label>
+                <textarea
+                  rows={4}
+                  value={emailMessage}
+                  onChange={(e) => setEmailMessage(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEmailDoc(null)}
+                  className="rounded-lg border border-slate-300 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={emailSending}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800 disabled:opacity-50"
+                >
+                  {emailSending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Mail className="h-3.5 w-3.5" />
+                  )}
+                  {emailSending ? 'Sending...' : 'Send Email'}
                 </button>
               </div>
             </form>

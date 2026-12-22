@@ -32,7 +32,36 @@ export interface AppSettingsRecord {
   google_auto_create_users: boolean;
   google_auto_provision_role: 'Client' | 'Technician' | 'Dispatcher';
   google_allowed_domains: string;
+  company_legal_name: string;
+  company_address_line1: string;
+  company_address_line2: string;
+  company_vat_number: string;
+  company_email: string;
+  company_phone: string;
+  bank_account_name: string;
+  bank_account_number: string;
+  bank_swift_code: string;
+  bank_name: string;
+  bank_branch: string;
+  invoice_logo_storage_key: string;
+  auto_send_payment_receipts: boolean;
   updated_at: string;
+}
+
+export interface BillingProfile {
+  company_legal_name: string;
+  company_address_line1: string;
+  company_address_line2: string;
+  company_vat_number: string;
+  company_email: string;
+  company_phone: string;
+  bank_account_name: string;
+  bank_account_number: string;
+  bank_swift_code: string;
+  bank_name: string;
+  bank_branch: string;
+  invoice_logo_url: string;
+  auto_send_payment_receipts: boolean;
 }
 
 export interface SettingsRuntimeStatus {
@@ -45,6 +74,7 @@ export interface SettingsRuntimeStatus {
   paystack_configured: boolean;
   paystack_mode: 'live' | 'test' | 'unconfigured';
   paystack_webhook_url: string;
+  apdf_configured: boolean;
 }
 
 export interface PaystackConfigStatus {
@@ -532,6 +562,15 @@ export interface DashboardSummary {
     stock_value: number;
     low_stock_count: number;
   }>;
+  profit_summary?: {
+    period_label: string;
+    paid_in: number;
+    project_expenses: number;
+    office_expenses: number;
+    total_expenses: number;
+    net_profit: number;
+    profit_margin_pct: number;
+  };
 }
 
 export interface RealtimeEventPayload {
@@ -701,6 +740,9 @@ export interface CompanyExpenseRecord {
   project_id: number | null;
   project_code?: string | null;
   project_title?: string | null;
+  receipt_storage_key?: string;
+  receipt_filename?: string;
+  receipt_content_type?: string;
   notes: string;
   logged_by: string;
   created_at: string;
@@ -720,6 +762,9 @@ export interface UnifiedExpenseItem {
   total_amount: number;
   payment_method: string;
   receipt_reference: string;
+  receipt_storage_key?: string;
+  receipt_filename?: string;
+  receipt_content_type?: string;
   incurred_date: string;
   project_id: number | null;
   project_code: string | null;

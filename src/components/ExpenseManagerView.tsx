@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Download,
+  ExternalLink,
+  FileDown,
+  Paperclip,
   Pencil,
   Plus,
   RefreshCw,
@@ -7,7 +11,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { apiFetch, formatCurrency, formatDateOnly } from '../lib/api.ts';
+import {
+  apiFetch,
+  downloadAuthenticatedFile,
+  fetchAuthenticatedBlobUrl,
+  formatCurrency,
+  formatDateOnly,
+} from '../lib/api.ts';
 import type {
   CompanyExpenseCategory,
   CompanyExpenseRecord,
@@ -94,6 +104,9 @@ export const ExpenseManagerView: React.FC<ExpenseManagerViewProps> = ({
   const [fDate, setFDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [fProjectId, setFProjectId] = useState('');
   const [fNotes, setFNotes] = useState('');
+  const [fReceiptFile, setFReceiptFile] = useState<File | null>(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -131,6 +144,7 @@ export const ExpenseManagerView: React.FC<ExpenseManagerViewProps> = ({
     setFDate(new Date().toISOString().slice(0, 10));
     setFProjectId(defaultProjectId ? String(defaultProjectId) : '');
     setFNotes('');
+    setFReceiptFile(null);
     setModalOpen(true);
   }
 
@@ -146,6 +160,7 @@ export const ExpenseManagerView: React.FC<ExpenseManagerViewProps> = ({
     setFDate(exp.incurred_date);
     setFProjectId(exp.project_id ? String(exp.project_id) : '');
     setFNotes(exp.notes);
+    setFReceiptFile(null);
     setModalOpen(true);
   }
 
@@ -167,27 +182,159 @@ export const ExpenseManagerView: React.FC<ExpenseManagerViewProps> = ({
         notes: fNotes.trim(),
       };
 
+      let savedId = editingExpense?.id || 0;
       if (editingExpense) {
         await apiFetch(`/expenses/${editingExpense.id}`, {
           method: 'PATCH',
           body: JSON.stringify(payload),
         });
-        setFeedback({ type: 'ok', text: `Updated expense ${editingExpense.expense_code}.` });
       } else {
-        await apiFetch('/expenses', {
+        const createdResp = await apiFetch<{ item: CompanyExpenseRecord }>('/expenses', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
-        setFeedback({ type: 'ok', text: 'Company expense recorded.' });
+        savedId = createdResp.item.id;
       }
 
+      if (fReceiptFile && savedId > 0) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read receipt file.'));
+          reader.readAsDataURL(fReceiptFile);
+        });
+        await apiFetch(`/expenses/${savedId}/receipt`, {
+          method: 'POST',
+          body: JSON.stringify({
+            data: dataUrl,
+            filename: fReceiptFile.name,
+            contentType: fReceiptFile.type,
+          }),
+        });
+      }
+
+      setFeedback({
+        type: 'ok',
+        text: editingExpense
+          ? `Updated expense ${editingExpense.expense_code}.`
+          : fReceiptFile
+            ? 'Company expense recorded with receipt attached.'
+            : 'Company expense recorded.',
+      });
+
       setModalOpen(false);
+      setFReceiptFile(null);
       await loadOverview();
       await onRefreshAll();
     } catch (err) {
       setFeedback({
         type: 'err',
         text: err instanceof Error ? err.message : 'Unable to save expense.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function buildExportQuery(): string {
+    const params = new URLSearchParams({ preset });
+    if (preset === 'custom') {
+      if (customStart) params.set('start_date', customStart);
+      if (customEnd) params.set('end_date', customEnd);
+    }
+    return params.toString();
+  }
+
+  async function handleExportCsv() {
+    setExportingCsv(true);
+    setFeedback(null);
+    try {
+      await downloadAuthenticatedFile(
+        `/api/expenses/export/csv?${buildExportQuery()}`,
+        `expenses-${preset}.csv`,
+      );
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to export CSV.',
+      });
+    } finally {
+      setExportingCsv(false);
+    }
+  }
+
+  async function handleExportPdf() {
+    setExportingPdf(true);
+    setFeedback(null);
+    try {
+      await downloadAuthenticatedFile(
+        `/api/expenses/export/pdf?${buildExportQuery()}`,
+        `expense-profit-report-${preset}.pdf`,
+      );
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to export PDF report.',
+      });
+    } finally {
+      setExportingPdf(false);
+    }
+  }
+
+  async function handleViewReceipt(item: UnifiedExpenseItem) {
+    setFeedback(null);
+    try {
+      const blobUrl = await fetchAuthenticatedBlobUrl(`/api/expenses/${item.source_id}/receipt`);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to open receipt file.',
+      });
+    }
+  }
+
+  async function handleDownloadReceipt(item: UnifiedExpenseItem) {
+    setFeedback(null);
+    try {
+      await downloadAuthenticatedFile(
+        `/api/expenses/${item.source_id}/receipt?download=1`,
+        item.receipt_filename || `${item.code}-receipt`,
+      );
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to download receipt.',
+      });
+    }
+  }
+
+  async function handleRemoveReceipt(expenseId: number) {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/expenses/${expenseId}/receipt`, { method: 'DELETE' });
+      if (editingExpense && editingExpense.id === expenseId) {
+        setEditingExpense({
+          ...editingExpense,
+          receipt_storage_key: '',
+          receipt_filename: '',
+          receipt_content_type: '',
+        });
+      }
+      setFeedback({ type: 'ok', text: 'Receipt attachment removed.' });
+      await loadOverview();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to remove receipt.',
       });
     } finally {
       setSaving(false);
@@ -298,6 +445,24 @@ export const ExpenseManagerView: React.FC<ExpenseManagerViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={exportingCsv}
+            onClick={() => void handleExportCsv()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {exportingCsv ? 'Exporting...' : 'Export CSV'}
+          </button>
+          <button
+            type="button"
+            disabled={exportingPdf}
+            onClick={() => void handleExportPdf()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
+          >
+            <FileDown className="h-3.5 w-3.5" />
+            {exportingPdf ? 'Generating...' : 'Export PDF'}
+          </button>
           <button
             type="button"
             onClick={() => void loadOverview()}
@@ -819,6 +984,26 @@ export const ExpenseManagerView: React.FC<ExpenseManagerViewProps> = ({
                             {item.receipt_reference}
                           </div>
                         )}
+                        {item.receipt_storage_key && (
+                          <div className="mt-1 flex items-center gap-2 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => void handleViewReceipt(item)}
+                              className="inline-flex items-center gap-1 font-medium text-blue-700 hover:underline"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                              Receipt
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDownloadReceipt(item)}
+                              title="Download receipt"
+                              className="text-slate-500 hover:text-slate-800"
+                            >
+                              <Download className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right align-top font-mono font-semibold tabular-nums text-slate-900">
                         {formatCurrency(item.total_amount)}
@@ -1018,6 +1203,45 @@ export const ExpenseManagerView: React.FC<ExpenseManagerViewProps> = ({
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">
+                  Receipt Photo or PDF (Optional, max 8 MB)
+                </label>
+                <div className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-slate-300 bg-slate-50/60 px-3 py-2.5">
+                  <Paperclip className="h-4 w-4 text-slate-400 shrink-0" />
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,application/pdf"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] || null;
+                      if (file && file.size > 8 * 1024 * 1024) {
+                        setFeedback({ type: 'err', text: 'Receipt file must be 8 MB or smaller.' });
+                        e.target.value = '';
+                        setFReceiptFile(null);
+                        return;
+                      }
+                      setFReceiptFile(file);
+                    }}
+                    className="text-[11px] text-slate-700 file:mr-2.5 file:rounded file:border file:border-slate-300 file:bg-white file:px-2.5 file:py-1 file:text-[11px] file:font-medium file:text-slate-700 hover:file:bg-slate-50"
+                  />
+                </div>
+                {editingExpense?.receipt_storage_key && !fReceiptFile && (
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-600">
+                    <span className="truncate">
+                      Attached: <strong>{editingExpense.receipt_filename || 'receipt'}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleRemoveReceipt(editingExpense.id)}
+                      className="font-medium text-red-600 hover:underline disabled:opacity-50"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>

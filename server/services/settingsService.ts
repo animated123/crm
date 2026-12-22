@@ -17,8 +17,8 @@ export function getDefaultAppSettings(): AppSettingsRecord {
     helpdesk;
 
   return {
-    company_name: 'Codexict CRM',
-    support_portal_title: 'Codexict CRM',
+    company_name: 'Codexict Solutions Ltd',
+    support_portal_title: 'ISMP',
     default_currency: 'KES',
     default_tax_rate: 16,
     default_sla_hours: 4,
@@ -32,7 +32,41 @@ export function getDefaultAppSettings(): AppSettingsRecord {
     google_auto_create_users: true,
     google_auto_provision_role: 'Client',
     google_allowed_domains: '',
+    company_legal_name: 'Codexict Solutions Ltd',
+    company_address_line1: 'Nairobi,',
+    company_address_line2: 'Kenya - 05000',
+    company_vat_number: 'P051791671L',
+    company_email: 'service@codexict.co.ke',
+    company_phone: '+254 752 269300',
+    bank_account_name: 'CODEXICT SOLUTIONS',
+    bank_account_number: '1330131681',
+    bank_swift_code: 'KCBLKENX108',
+    bank_name: 'KENYA COMMERCIAL BANK',
+    bank_branch: 'THIKA',
+    invoice_logo_storage_key: '',
+    auto_send_payment_receipts: true,
     updated_at: new Date().toISOString(),
+  };
+}
+
+export function getPublicBillingProfile(settings?: AppSettingsRecord) {
+  const s = settings || getAppSettings();
+  return {
+    company_legal_name: s.company_legal_name,
+    company_address_line1: s.company_address_line1,
+    company_address_line2: s.company_address_line2,
+    company_vat_number: s.company_vat_number,
+    company_email: s.company_email,
+    company_phone: s.company_phone,
+    bank_account_name: s.bank_account_name,
+    bank_account_number: s.bank_account_number,
+    bank_swift_code: s.bank_swift_code,
+    bank_name: s.bank_name,
+    bank_branch: s.bank_branch,
+    invoice_logo_url: s.invoice_logo_storage_key
+      ? `/api/branding/logo?v=${encodeURIComponent(s.invoice_logo_storage_key)}`
+      : '/images/Logo_new.png',
+    auto_send_payment_receipts: s.auto_send_payment_receipts,
   };
 }
 
@@ -108,6 +142,25 @@ export function getAppSettings(): AppSettingsRecord {
     ),
     google_auto_provision_role: autoRole,
     google_allowed_domains: parseStr('google_allowed_domains', defaults.google_allowed_domains),
+    company_legal_name: parseStr('company_legal_name', defaults.company_legal_name),
+    company_address_line1: parseStr('company_address_line1', defaults.company_address_line1),
+    company_address_line2: parseStr('company_address_line2', defaults.company_address_line2),
+    company_vat_number: parseStr('company_vat_number', defaults.company_vat_number),
+    company_email: parseStr('company_email', defaults.company_email),
+    company_phone: parseStr('company_phone', defaults.company_phone),
+    bank_account_name: parseStr('bank_account_name', defaults.bank_account_name),
+    bank_account_number: parseStr('bank_account_number', defaults.bank_account_number),
+    bank_swift_code: parseStr('bank_swift_code', defaults.bank_swift_code),
+    bank_name: parseStr('bank_name', defaults.bank_name),
+    bank_branch: parseStr('bank_branch', defaults.bank_branch),
+    invoice_logo_storage_key: parseStr(
+      'invoice_logo_storage_key',
+      defaults.invoice_logo_storage_key,
+    ),
+    auto_send_payment_receipts: parseBool(
+      'auto_send_payment_receipts',
+      defaults.auto_send_payment_receipts,
+    ),
     updated_at: rows.length > 0 ? latestUpdated : defaults.updated_at,
   };
 }
@@ -187,6 +240,58 @@ export function updateAppSettings(
       updates.google_allowed_domains !== undefined
         ? String(updates.google_allowed_domains).trim().toLowerCase()
         : current.google_allowed_domains,
+    company_legal_name:
+      updates.company_legal_name !== undefined
+        ? String(updates.company_legal_name).trim().slice(0, 140)
+        : current.company_legal_name,
+    company_address_line1:
+      updates.company_address_line1 !== undefined
+        ? String(updates.company_address_line1).trim().slice(0, 140)
+        : current.company_address_line1,
+    company_address_line2:
+      updates.company_address_line2 !== undefined
+        ? String(updates.company_address_line2).trim().slice(0, 140)
+        : current.company_address_line2,
+    company_vat_number:
+      updates.company_vat_number !== undefined
+        ? String(updates.company_vat_number).trim().slice(0, 60)
+        : current.company_vat_number,
+    company_email:
+      updates.company_email !== undefined
+        ? String(updates.company_email).trim().slice(0, 140)
+        : current.company_email,
+    company_phone:
+      updates.company_phone !== undefined
+        ? String(updates.company_phone).trim().slice(0, 60)
+        : current.company_phone,
+    bank_account_name:
+      updates.bank_account_name !== undefined
+        ? String(updates.bank_account_name).trim().slice(0, 140)
+        : current.bank_account_name,
+    bank_account_number:
+      updates.bank_account_number !== undefined
+        ? String(updates.bank_account_number).trim().slice(0, 80)
+        : current.bank_account_number,
+    bank_swift_code:
+      updates.bank_swift_code !== undefined
+        ? String(updates.bank_swift_code).trim().slice(0, 40)
+        : current.bank_swift_code,
+    bank_name:
+      updates.bank_name !== undefined
+        ? String(updates.bank_name).trim().slice(0, 120)
+        : current.bank_name,
+    bank_branch:
+      updates.bank_branch !== undefined
+        ? String(updates.bank_branch).trim().slice(0, 100)
+        : current.bank_branch,
+    invoice_logo_storage_key:
+      updates.invoice_logo_storage_key !== undefined
+        ? String(updates.invoice_logo_storage_key).trim().slice(0, 140)
+        : current.invoice_logo_storage_key,
+    auto_send_payment_receipts:
+      updates.auto_send_payment_receipts !== undefined
+        ? Boolean(updates.auto_send_payment_receipts)
+        : current.auto_send_payment_receipts,
     updated_at: new Date().toISOString(),
   };
 
@@ -213,6 +318,19 @@ export function updateAppSettings(
       ['google_auto_create_users', String(next.google_auto_create_users)],
       ['google_auto_provision_role', next.google_auto_provision_role],
       ['google_allowed_domains', next.google_allowed_domains],
+      ['company_legal_name', next.company_legal_name],
+      ['company_address_line1', next.company_address_line1],
+      ['company_address_line2', next.company_address_line2],
+      ['company_vat_number', next.company_vat_number],
+      ['company_email', next.company_email],
+      ['company_phone', next.company_phone],
+      ['bank_account_name', next.bank_account_name],
+      ['bank_account_number', next.bank_account_number],
+      ['bank_swift_code', next.bank_swift_code],
+      ['bank_name', next.bank_name],
+      ['bank_branch', next.bank_branch],
+      ['invoice_logo_storage_key', next.invoice_logo_storage_key],
+      ['auto_send_payment_receipts', String(next.auto_send_payment_receipts)],
     ];
     for (const [k, v] of entries) {
       stmt.run(k, v, now);
