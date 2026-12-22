@@ -122,9 +122,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
   return (
     <div className="grid min-h-screen grid-cols-1 bg-[#F8FAFC] text-[#0F172A] lg:grid-cols-12">
-      {/* Left Operational Showcase Panel */}
-      <section className="flex flex-col justify-between bg-slate-900 p-8 text-white lg:col-span-6 lg:p-12">
-        <div>
+      {/* Left Operational Showcase Panel (bigger screens only) */}
+      <section className="hidden flex-col justify-between bg-slate-900 p-8 text-white lg:col-span-6 lg:flex lg:p-12">
+        <div className="flex items-center gap-3">
+          <img
+            src="/assets/aistudio/ISMP_logo_2_956d0cb7.jpeg"
+            alt="ISMP Logo"
+            className="h-10 w-10 rounded-xl border border-slate-700/80 object-cover"
+          />
           <div className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap">
             {portalTitle}
           </div>
@@ -340,8 +345,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </div>
           ) : (
             <>
-              <div className="flex items-center justify-between gap-3">
-                <div>
+              <div className="flex items-center gap-3.5">
+                <img
+                  src="/assets/aistudio/ISMP_logo_2_956d0cb7.jpeg"
+                  alt="ISMP Logo"
+                  className="h-12 w-12 shrink-0 rounded-xl border border-slate-200 object-cover"
+                />
+                <div className="min-w-0">
                   <h2 className="font-display text-xl font-bold tracking-tight text-slate-900">
                     {mode === 'signin'
                       ? `Sign in to ${portalTitle}`
@@ -652,11 +662,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                       <span>{loading ? 'Creating account...' : 'Create Account'}</span>
                       <ArrowRight className="h-4 w-4" />
                     </button>
-
-                    <p className="text-[11px] leading-relaxed text-slate-500">
-                      New sign-ups create a Client Portal account. Staff roles (Technician /
-                      Dispatcher / Admin) are provisioned by an Administrator in Settings.
-                    </p>
                   </form>
                 )}
               </div>
