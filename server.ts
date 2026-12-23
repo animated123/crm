@@ -6,6 +6,7 @@ import { createExpressApp } from './server/app.ts';
 import { setupRealtimeWebSocket } from './server/realtime.ts';
 import { checkSlaCutoffsAndNotify } from './server/services/emailService.ts';
 import { pollImapHelpdeskInbox } from './server/services/inboundEmailService.ts';
+import { runDailyAutomationChecks } from './server/services/schedulerService.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 
@@ -39,6 +40,18 @@ async function startServer(): Promise<void> {
       // Non-fatal IMAP poll guard
     });
   }, 30_000);
+
+  // Run daily AMC expiry alerts & weekly-deduped overdue invoice reminders (startup + every 6h)
+  setTimeout(() => {
+    void runDailyAutomationChecks().catch(() => {
+      // Non-fatal background automation guard
+    });
+  }, 15_000);
+  setInterval(() => {
+    void runDailyAutomationChecks().catch(() => {
+      // Non-fatal background automation guard
+    });
+  }, 6 * 60 * 60 * 1000);
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`FieldGrid server listening on http://0.0.0.0:${PORT}`);

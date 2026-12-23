@@ -8,6 +8,7 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  MessageSquare,
   Package,
   Receipt,
   Search,
@@ -38,6 +39,7 @@ import { ProjectCostTrackerView } from './components/ProjectCostTrackerView.tsx'
 import { ExpenseManagerView } from './components/ExpenseManagerView.tsx';
 import { EmailCampaignsView } from './components/EmailCampaignsView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
+import { TeamChatView } from './components/TeamChatView.tsx';
 import { GlobalSearchModal, type SearchResultAction } from './components/GlobalSearchModal.tsx';
 import type {
   AmcContractRecord,
@@ -71,6 +73,7 @@ type TabKey =
   | 'expenses'
   | 'billing'
   | 'campaigns'
+  | 'team'
   | 'amc'
   | 'settings';
 
@@ -79,7 +82,7 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<TabKey>('overview');
   const [settingsNavIntent, setSettingsNavIntent] = useState<{
-    subTab?: 'general' | 'users' | 'firebase' | 'resend' | 'paystack' | 'templates';
+    subTab?: 'general' | 'users' | 'audit' | 'firebase' | 'resend' | 'paystack' | 'templates';
     templateKey?: 'campaign';
   }>({});
   const [paystackReturnNotice, setPaystackReturnNotice] = useState<{
@@ -121,6 +124,8 @@ export default function App() {
   const [inboundEmails, setInboundEmails] = useState<InboundEmailRecord[]>([]);
   const [inboundConfig, setInboundConfig] = useState<InboundEmailConfigStatus | null>(null);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [unreadMentions, setUnreadMentions] = useState(0);
+  const [teamRefreshSignal, setTeamRefreshSignal] = useState(0);
 
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -163,11 +168,15 @@ export default function App() {
           setMovements(r.items),
         ),
         apiFetch<{ items: ProjectRecord[] }>('/projects').then((r) => setProjects(r.items)),
+        apiFetch<{ items: unknown[] }>('/team/mentions/unread')
+          .then((r) => setUnreadMentions(Array.isArray(r.items) ? r.items.length : 0))
+          .catch(() => {}),
       );
     } else {
       setStockItems([]);
       setMovements([]);
       setProjects([]);
+      setUnreadMentions(0);
     }
 
     if (!isClient && !isTech) {
@@ -296,7 +305,21 @@ export default function App() {
       ws.onopen = () => setWsConnected(true);
       ws.onclose = () => setWsConnected(false);
       ws.onerror = () => setWsConnected(false);
-      ws.onmessage = () => {
+      ws.onmessage = (ev) => {
+        try {
+          const parsed = typeof ev.data === 'string' ? (JSON.parse(ev.data) as { event?: string }) : null;
+          if (parsed?.event === 'team:message' || parsed?.event === 'team:mention') {
+            setTeamRefreshSignal((n) => n + 1);
+            if (user.role !== 'Client') {
+              void apiFetch<{ items: unknown[] }>('/team/mentions/unread')
+                .then((r) => setUnreadMentions(Array.isArray(r.items) ? r.items.length : 0))
+                .catch(() => {});
+            }
+            return;
+          }
+        } catch {
+          // Fall through to full refresh for non-JSON frames
+        }
         void loadWorkspaceData(user);
       };
     } catch {
@@ -348,6 +371,7 @@ export default function App() {
     setNotifications([]);
     setInboundEmails([]);
     setProjects([]);
+    setUnreadMentions(0);
   }, []);
 
   const navItems = useMemo(() => {
@@ -400,6 +424,13 @@ export default function App() {
           icon: <Megaphone className="h-4 w-4" />,
         },
       );
+    }
+    if (user.role !== 'Client') {
+      items.push({
+        key: 'team',
+        label: 'Team Chat',
+        icon: <MessageSquare className="h-4 w-4" />,
+      });
     }
     items.push({
       key: 'amc',
@@ -560,7 +591,16 @@ export default function App() {
                 }`}
               >
                 {item.icon}
-                <span className="truncate">{item.label}</span>
+                <span className="flex-1 truncate">{item.label}</span>
+                {item.key === 'team' && unreadMentions > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                      active ? 'bg-white text-blue-700' : 'bg-red-600 text-white'
+                    }`}
+                  >
+                    {unreadMentions}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -653,7 +693,16 @@ export default function App() {
                   }`}
                 >
                   {item.icon}
-                  <span>{item.label}</span>
+                  <span className="flex-1">{item.label}</span>
+                  {item.key === 'team' && unreadMentions > 0 && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                        activeTab === item.key ? 'bg-white text-blue-700' : 'bg-red-600 text-white'
+                      }`}
+                    >
+                      {unreadMentions}
+                    </span>
+                  )}
                 </button>
               ))}
             </nav>
@@ -808,6 +857,8 @@ export default function App() {
                   stockItems={stockItems}
                   movements={movements}
                   restockDrafts={restockDrafts}
+                  clients={clients}
+                  assets={assets}
                   onRefreshAll={() => loadWorkspaceData(user)}
                 />
               )}
@@ -874,6 +925,19 @@ export default function App() {
                     onRefreshAll={() => loadWorkspaceData(user)}
                   />
                 )}
+
+              {activeTab === 'team' && user.role !== 'Client' && (
+                <TeamChatView
+                  user={user}
+                  tickets={tickets}
+                  onOpenTicket={(id) => {
+                    setSelectedTicketId(id);
+                    setActiveTab('tickets');
+                  }}
+                  onMentionsRead={() => setUnreadMentions(0)}
+                  refreshSignal={teamRefreshSignal}
+                />
+              )}
 
               {activeTab === 'amc' && (
                 <AmcNotificationsView

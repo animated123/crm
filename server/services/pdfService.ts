@@ -1075,6 +1075,238 @@ export function buildClientStatementHtml(
 </html>`;
 }
 
+export interface JobcardPdfInput {
+  jobcard_number: string;
+  ticket_number: string;
+  ticket_code?: string | null;
+  ticket_title: string;
+  ticket_priority?: string;
+  ticket_category?: string;
+  client_name: string;
+  site_name: string;
+  site_address?: string;
+  asset_name?: string | null;
+  technician_name?: string | null;
+  status: string;
+  scheduled_start?: string | null;
+  scheduled_end?: string | null;
+  hours_logged: number;
+  checklist: Array<{ id?: string; label: string; done: boolean }>;
+  diagnosis: string;
+  work_summary: string;
+  technician_notes: string;
+  parts: Array<{
+    sku?: string;
+    item_name?: string;
+    quantity: number;
+    unit?: string;
+    status: string;
+    serial_numbers?: string;
+  }>;
+  client_signoff_name?: string | null;
+  client_signoff_at?: string | null;
+  client_signature_data?: string | null;
+  updated_at?: string | null;
+}
+
+export function isValidPngSignatureDataUri(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('data:image/png;base64,')) return false;
+  if (trimmed.length > 250_000) return false;
+  const payload = trimmed.slice('data:image/png;base64,'.length);
+  return payload.length > 0 && /^[A-Za-z0-9+/=]+$/.test(payload);
+}
+
+export function buildJobcardPdfHtml(
+  data: JobcardPdfInput,
+  settings: AppSettingsRecord,
+): string {
+  const issuerName =
+    settings.company_legal_name?.trim() ||
+    (settings.company_name === 'Codexict CRM'
+      ? 'Codexict Solutions Ltd'
+      : settings.company_name);
+  const logoDataUri = getEmbeddedLogoDataUri(settings);
+  const ticketRef = data.ticket_code || data.ticket_number;
+  const totalChecks = data.checklist.length;
+  const doneChecks = data.checklist.filter((c) => c.done).length;
+  const validSignature = isValidPngSignatureDataUri(data.client_signature_data)
+    ? data.client_signature_data.trim()
+    : null;
+
+  const checklistRows =
+    data.checklist.length === 0
+      ? `<tr><td colspan="2" style="color:#64748b;text-align:center;padding:10px;">No checklist items recorded.</td></tr>`
+      : data.checklist
+          .map(
+            (item) => `
+          <tr>
+            <td style="width:46px;text-align:center;font-weight:700;color:${item.done ? '#047857' : '#64748b'};">${item.done ? '&#10003;' : '&#9744;'}</td>
+            <td>${escapeHtml(item.label)}</td>
+          </tr>`,
+          )
+          .join('');
+
+  const partsRows =
+    data.parts.length === 0
+      ? `<tr><td colspan="5" style="color:#64748b;text-align:center;padding:10px;">No parts reserved or issued.</td></tr>`
+      : data.parts
+          .map(
+            (part) => `
+          <tr>
+            <td class="mono">${escapeHtml(part.sku || '—')}</td>
+            <td>${escapeHtml(part.item_name || 'Part')}</td>
+            <td style="text-align:center;">${escapeHtml(part.quantity)} ${escapeHtml(part.unit || '')}</td>
+            <td>${escapeHtml(part.status)}</td>
+            <td class="mono">${escapeHtml(part.serial_numbers || '—')}</td>
+          </tr>`,
+          )
+          .join('');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Jobcard ${escapeHtml(data.jobcard_number)}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 8px 6px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 10.5px;
+      color: #1e293b;
+      line-height: 1.45;
+    }
+    .hdr { display: table; width: 100%; margin-bottom: 16px; border-bottom: 2px solid #0f172a; padding-bottom: 10px; }
+    .hdr-l { display: table-cell; vertical-align: top; width: 65%; }
+    .hdr-r { display: table-cell; vertical-align: top; width: 35%; text-align: right; }
+    h1 { margin: 0 0 3px 0; font-size: 22px; font-weight: 600; color: #0f172a; }
+    .meta { color: #64748b; font-size: 10px; }
+    .logo-img { height: 46px; width: auto; max-width: 185px; object-fit: contain; }
+    .cards { display: table; width: 100%; table-layout: fixed; border-spacing: 10px 0; margin: 0 -10px 14px -10px; }
+    .card { display: table-cell; width: 50%; vertical-align: top; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; }
+    .card-t { font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #475569; margin-bottom: 4px; }
+    .card-row { margin-bottom: 2px; font-size: 10px; }
+    .section-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #0f172a; margin: 14px 0 6px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 10px; }
+    thead tr { background: #2D3540; color: #ffffff; }
+    th { text-align: left; padding: 6px 8px; font-weight: 600; }
+    td { padding: 6px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+    tbody tr:nth-child(even) { background: #f8fafc; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 9.5px; }
+    .notes-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 9px 11px; margin-bottom: 10px; }
+    .notes-label { font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; margin-bottom: 3px; }
+    .notes-val { color: #0f172a; white-space: pre-wrap; }
+    .signoff-box { margin-top: 16px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px 14px; background: #ffffff; display: table; width: 100%; }
+    .signoff-l { display: table-cell; vertical-align: top; width: 55%; padding-right: 12px; }
+    .signoff-r { display: table-cell; vertical-align: top; width: 45%; text-align: right; }
+    .sig-frame { display: inline-block; border: 1px dashed #94a3b8; border-radius: 4px; background: #f8fafc; padding: 6px; min-width: 210px; min-height: 78px; text-align: center; }
+    .sig-img { max-height: 66px; max-width: 220px; object-fit: contain; display: block; margin: 0 auto; }
+    .footer { margin-top: 16px; padding-top: 8px; border-top: 1px solid #e2e8f0; font-size: 9px; color: #64748b; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div class="hdr-l">
+      <h1>Field Service Jobcard</h1>
+      <div class="meta">Jobcard <strong>${escapeHtml(data.jobcard_number)}</strong> &middot; Ticket <strong>${escapeHtml(ticketRef)}</strong> &middot; Status: <strong>${escapeHtml(data.status)}</strong></div>
+      <div class="meta">${escapeHtml(data.ticket_title)}</div>
+    </div>
+    <div class="hdr-r">
+      ${logoDataUri ? `<img src="${logoDataUri}" alt="${escapeHtml(issuerName)}" class="logo-img" />` : `<div style="font-weight:700;font-size:13px;color:#0f172a;">${escapeHtml(issuerName)}</div>`}
+    </div>
+  </div>
+
+  <div class="cards">
+    <div class="card">
+      <div class="card-t">Client &amp; Site</div>
+      <div class="card-row"><strong>${escapeHtml(data.client_name)}</strong></div>
+      <div class="card-row">${escapeHtml(data.site_name)}</div>
+      ${data.site_address ? `<div class="card-row" style="color:#475569;">${escapeHtml(data.site_address)}</div>` : ''}
+      ${data.asset_name ? `<div class="card-row"><strong>Asset:</strong> ${escapeHtml(data.asset_name)}</div>` : ''}
+    </div>
+    <div class="card">
+      <div class="card-t">Dispatch Details</div>
+      <div class="card-row"><strong>Technician:</strong> ${escapeHtml(data.technician_name || 'Unassigned')}</div>
+      <div class="card-row"><strong>Category / Priority:</strong> ${escapeHtml(data.ticket_category || 'Support')} &middot; ${escapeHtml(data.ticket_priority || 'Medium')}</div>
+      <div class="card-row"><strong>Hours Logged:</strong> ${escapeHtml(Number(data.hours_logged || 0).toFixed(1))}h</div>
+      <div class="card-row"><strong>Updated:</strong> ${escapeHtml(formatReadableDateOnly(data.updated_at))}</div>
+    </div>
+  </div>
+
+  <div class="section-title">Checklist (${doneChecks}/${totalChecks} completed)</div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:46px;text-align:center;">Done</th>
+        <th>Task</th>
+      </tr>
+    </thead>
+    <tbody>${checklistRows}</tbody>
+  </table>
+
+  <div class="section-title">Service Findings &amp; Work Performed</div>
+  <div class="notes-box">
+    <div class="notes-label">Root-Cause Diagnosis</div>
+    <div class="notes-val">${escapeHtml(data.diagnosis || '—')}</div>
+  </div>
+  <div class="notes-box">
+    <div class="notes-label">Work Summary</div>
+    <div class="notes-val">${escapeHtml(data.work_summary || '—')}</div>
+  </div>
+  ${
+    data.technician_notes
+      ? `<div class="notes-box">
+          <div class="notes-label">Technician Field Notes</div>
+          <div class="notes-val">${escapeHtml(data.technician_notes)}</div>
+        </div>`
+      : ''
+  }
+
+  <div class="section-title">Parts Reserved &amp; Issued</div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:90px;">SKU</th>
+        <th>Item</th>
+        <th style="width:74px;text-align:center;">Qty</th>
+        <th style="width:82px;">Status</th>
+        <th>Serial Numbers</th>
+      </tr>
+    </thead>
+    <tbody>${partsRows}</tbody>
+  </table>
+
+  <div class="signoff-box">
+    <div class="signoff-l">
+      <div class="card-t">Client Acceptance &amp; Sign-Off</div>
+      <div class="card-row"><strong>Authorized Name:</strong> ${escapeHtml(data.client_signoff_name || 'Pending')}</div>
+      <div class="card-row"><strong>Signed At:</strong> ${escapeHtml(data.client_signoff_at ? formatReadableDateOnly(data.client_signoff_at) : '—')}</div>
+      <div class="card-row" style="margin-top:8px;color:#64748b;font-size:9px;">
+        By signing, the client confirms the service work listed above was completed at the specified site.
+      </div>
+    </div>
+    <div class="signoff-r">
+      <div class="card-t" style="text-align:right;">Signature</div>
+      <div class="sig-frame">
+        ${
+          validSignature
+            ? `<img src="${validSignature}" alt="Client Signature" class="sig-img" />`
+            : `<div style="color:#94a3b8;font-size:9px;padding-top:26px;">No signature captured</div>`
+        }
+      </div>
+    </div>
+  </div>
+
+  <div class="footer">
+    ${escapeHtml(issuerName)}${settings.company_phone ? ` &middot; ${escapeHtml(settings.company_phone)}` : ''}${settings.company_email ? ` &middot; ${escapeHtml(settings.company_email)}` : ''}
+  </div>
+</body>
+</html>`;
+}
+
 function isAllowedApdfDownloadUrl(rawUrl: string): boolean {
   let parsed: URL;
   try {

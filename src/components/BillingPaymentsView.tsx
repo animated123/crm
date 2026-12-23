@@ -204,7 +204,19 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   const [remindingInvoiceId, setRemindingInvoiceId] = useState<number | null>(null);
   const [sendingBulkReminders, setSendingBulkReminders] = useState(false);
   const [statementClient, setStatementClient] = useState<{ id: number; name: string } | null>(null);
+  const [invoiceSearch, setInvoiceSearch] = useState('');
+  const [invoiceStatusFilter, setInvoiceStatusFilter] = useState('all');
+  const [quoteSearch, setQuoteSearch] = useState('');
+  const [quoteStatusFilter, setQuoteStatusFilter] = useState('all');
+  const [paymentSearch, setPaymentSearch] = useState('');
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState('all');
   const [openInvoiceMenu, setOpenInvoiceMenu] = useState<{
+    id: number;
+    top: number;
+    right: number;
+    openUp: boolean;
+  } | null>(null);
+  const [openQuoteMenu, setOpenQuoteMenu] = useState<{
     id: number;
     top: number;
     right: number;
@@ -212,8 +224,11 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   } | null>(null);
 
   useEffect(() => {
-    if (!openInvoiceMenu) return;
-    const close = () => setOpenInvoiceMenu(null);
+    if (!openInvoiceMenu && !openQuoteMenu) return;
+    const close = () => {
+      setOpenInvoiceMenu(null);
+      setOpenQuoteMenu(null);
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close();
     };
@@ -227,7 +242,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
       window.removeEventListener('scroll', close, true);
       window.removeEventListener('resize', close);
     };
-  }, [openInvoiceMenu]);
+  }, [openInvoiceMenu, openQuoteMenu]);
 
   const resolvedBilling: BillingProfile = {
     company_legal_name:
@@ -1070,6 +1085,68 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   const builderTotal = builderTaxable + builderTax;
 
   const saleSites = sites.filter((s) => String(s.client_id) === saleClientId);
+
+  // AR Aging & Filtered Lists
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const agingBuckets = invoices.reduce(
+    (acc, inv) => {
+      const bal = Number(inv.balance_due || 0);
+      if (bal <= 0.01) return acc;
+      acc.total += bal;
+      acc.openCount += 1;
+      const dueOnly = String(inv.due_date || '').slice(0, 10);
+      const diffDays = dueOnly
+        ? Math.floor(
+            (Date.parse(`${todayIso}T00:00:00Z`) - Date.parse(`${dueOnly}T00:00:00Z`)) /
+              86_400_000,
+          )
+        : 0;
+      if (diffDays <= 0) acc.current += bal;
+      else if (diffDays <= 30) acc.d1_30 += bal;
+      else if (diffDays <= 60) acc.d31_60 += bal;
+      else acc.d60p += bal;
+      return acc;
+    },
+    { total: 0, openCount: 0, current: 0, d1_30: 0, d31_60: 0, d60p: 0 },
+  );
+
+  const filteredInvoices = invoices.filter((inv) => {
+    const q = invoiceSearch.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      `${inv.invoice_number} ${inv.title} ${inv.client_name || ''} ${inv.site_name || ''}`
+        .toLowerCase()
+        .includes(q);
+    const matchesStatus =
+      invoiceStatusFilter === 'all'
+        ? true
+        : invoiceStatusFilter === 'unpaid'
+          ? inv.balance_due > 0.01
+          : inv.status === invoiceStatusFilter;
+    return matchesSearch && matchesStatus;
+  });
+
+  const filteredQuotes = quotes.filter((qt) => {
+    const q = quoteSearch.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      `${qt.quote_number} ${qt.title} ${qt.client_name || ''} ${qt.site_name || ''}`
+        .toLowerCase()
+        .includes(q);
+    const matchesStatus = quoteStatusFilter === 'all' || qt.status === quoteStatusFilter;
+    return matchesSearch && matchesStatus;
+  });
+
+  const filteredPayments = payments.filter((p) => {
+    const q = paymentSearch.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      `${p.receipt_number} ${p.invoice_number || ''} ${p.client_name || ''} ${p.reference} ${p.recorded_by}`
+        .toLowerCase()
+        .includes(q);
+    const matchesMethod = paymentMethodFilter === 'all' || p.method === paymentMethodFilter;
+    return matchesSearch && matchesMethod;
+  });
   const saleSubtotal = saleItems.reduce((s, it) => s + it.quantity * it.unit_price, 0);
   const saleTaxable = Math.max(0, saleSubtotal - Number(saleDiscount || 0));
   const saleTax = (saleTaxable * Number(saleTaxRate || 0)) / 100;
@@ -1202,9 +1279,76 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
         </div>
       )}
 
-      {/* Invoices Table */}
+      {/* Invoices Table + AR Aging */}
       {subTab === 'invoices' && (
-        <div className="no-print overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <div className="no-print space-y-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <div className="text-[11px] font-medium text-slate-500">
+                Total Outstanding ({agingBuckets.openCount})
+              </div>
+              <div className="mt-1 font-mono text-sm font-bold text-slate-900 tabular-nums">
+                {formatCurrency(agingBuckets.total)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <div className="text-[11px] font-medium text-slate-500">Current / Not Due</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-emerald-700 tabular-nums">
+                {formatCurrency(agingBuckets.current)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <div className="text-[11px] font-medium text-slate-500">1–30 Days Overdue</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-amber-700 tabular-nums">
+                {formatCurrency(agingBuckets.d1_30)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <div className="text-[11px] font-medium text-slate-500">31–60 Days Overdue</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-orange-700 tabular-nums">
+                {formatCurrency(agingBuckets.d31_60)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <div className="text-[11px] font-medium text-slate-500">60+ Days Overdue</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-red-700 tabular-nums">
+                {formatCurrency(agingBuckets.d60p)}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex-1 min-w-[220px] max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={invoiceSearch}
+                onChange={(e) => setInvoiceSearch(e.target.value)}
+                placeholder="Search invoice #, title, client, site..."
+                className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={invoiceStatusFilter}
+                onChange={(e) => setInvoiceStatusFilter(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-blue-600 focus:outline-none"
+              >
+                <option value="all">All Statuses</option>
+                <option value="unpaid">All Unpaid</option>
+                <option value="Sent">Sent</option>
+                <option value="Partially Paid">Partially Paid</option>
+                <option value="Overdue">Overdue</option>
+                <option value="Paid">Paid</option>
+                <option value="Draft">Draft</option>
+              </select>
+              <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                {filteredInvoices.length} of {invoices.length}
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 font-medium text-slate-500">
@@ -1218,7 +1362,13 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {invoices.map((inv) => {
+              {filteredInvoices.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-5 py-10 text-center text-slate-400">
+                    No invoices match your search or status filter.
+                  </td>
+                </tr>
+              ) : filteredInvoices.map((inv) => {
                 const isMenuOpen = openInvoiceMenu?.id === inv.id;
                 const isBusy =
                   downloadingPdfKey === `Invoice-${inv.id}` || remindingInvoiceId === inv.id;
@@ -1476,130 +1626,301 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
               })}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
       {/* Quotes Table */}
       {subTab === 'quotes' && (
-        <div className="no-print overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <div className="no-print space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex-1 min-w-[220px] max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={quoteSearch}
+                onChange={(e) => setQuoteSearch(e.target.value)}
+                placeholder="Search quote #, title, client, site..."
+                className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={quoteStatusFilter}
+                onChange={(e) => setQuoteStatusFilter(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-blue-600 focus:outline-none"
+              >
+                <option value="all">All Statuses</option>
+                <option value="Draft">Draft</option>
+                <option value="Sent">Sent</option>
+                <option value="Approved">Approved</option>
+                <option value="Converted">Converted</option>
+                <option value="Rejected">Rejected</option>
+              </select>
+              <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                {filteredQuotes.length} of {quotes.length}
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 font-medium text-slate-500">
                 <th className="px-5 py-2.5">Quote</th>
                 <th className="px-4 py-2.5">Client &amp; Site</th>
-                <th className="px-4 py-2.5">Valid Until</th>
-                <th className="px-4 py-2.5">Status</th>
-                <th className="px-4 py-2.5 text-right">Total</th>
-                <th className="px-5 py-2.5 text-right">Actions</th>
+                <th className="px-4 py-2.5 whitespace-nowrap">Valid Until</th>
+                <th className="px-4 py-2.5 whitespace-nowrap">Status</th>
+                <th className="px-4 py-2.5 text-right whitespace-nowrap">Total</th>
+                <th className="px-5 py-2.5 text-right whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {quotes.map((q) => (
+              {filteredQuotes.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-5 py-10 text-center text-slate-400">
+                    No quotes match your search or status filter.
+                  </td>
+                </tr>
+              ) : filteredQuotes.map((q) => {
+                const isMenuOpen = openQuoteMenu?.id === q.id;
+                const isBusy = downloadingPdfKey === `Quote-${q.id}`;
+                return (
                 <tr key={q.id} className="hover:bg-slate-50">
-                  <td className="px-5 py-3 align-top">
-                    <div className="font-mono font-semibold text-slate-900">{q.quote_number}</div>
+                  <td className="px-5 py-3 align-middle">
+                    <div className="font-mono font-semibold whitespace-nowrap text-slate-900">{q.quote_number}</div>
                     <div className="mt-0.5 max-w-[260px] truncate text-slate-700">{q.title}</div>
                   </td>
-                  <td className="px-4 py-3 align-top">
+                  <td className="px-4 py-3 align-middle">
                     <div className="font-medium text-slate-800">{q.client_name}</div>
                     <div className="text-[11px] text-slate-500">{q.site_name}</div>
                   </td>
-                  <td className="px-4 py-3 align-top font-mono text-slate-600 tabular-nums">
+                  <td className="px-4 py-3 align-middle font-mono whitespace-nowrap text-slate-600 tabular-nums">
                     {formatDateOnly(q.valid_until)}
                   </td>
-                  <td className="px-4 py-3 align-top font-medium text-slate-800">{q.status}</td>
-                  <td className="px-4 py-3 text-right align-top font-mono font-semibold tabular-nums text-slate-900">
+                  <td className="px-4 py-3 align-middle font-medium whitespace-nowrap text-slate-800">
+                    {q.status}
+                  </td>
+                  <td className="px-4 py-3 text-right align-middle font-mono font-semibold whitespace-nowrap tabular-nums text-slate-900">
                     {formatCurrency(q.total_amount)}
                   </td>
-                  <td className="px-5 py-3 text-right align-top">
-                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                  <td className="px-5 py-3 text-right align-middle">
+                    <div className="inline-flex items-center justify-end">
                       <button
                         type="button"
-                        onClick={() => {
-                          setPrintModeHint('print');
-                          setPdfModalError(null);
-                          setPrintDoc({ kind: 'Quote', data: q });
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (isMenuOpen) {
+                            setOpenQuoteMenu(null);
+                            return;
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const spaceBelow = window.innerHeight - rect.bottom;
+                          const openUp = spaceBelow < 290 && rect.top > spaceBelow;
+                          setOpenQuoteMenu({
+                            id: q.id,
+                            top: openUp ? rect.top - 6 : rect.bottom + 6,
+                            right: Math.max(12, window.innerWidth - rect.right),
+                            openUp,
+                          });
                         }}
-                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                          isMenuOpen
+                            ? 'border-blue-600 bg-blue-50 text-blue-800'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
                       >
-                        <FileText className="h-3 w-3" />
-                        Preview
+                        {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" /> : null}
+                        Actions
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                            isMenuOpen ? 'rotate-180 text-blue-600' : ''
+                          }`}
+                        />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => triggerPrintOrPdf('Quote', q, 'print')}
-                        title="Print quote"
-                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                      >
-                        <Printer className="h-3 w-3" />
-                        Print
-                      </button>
-                      <button
-                        type="button"
-                        disabled={downloadingPdfKey === `Quote-${q.id}`}
-                        onClick={() => void handleDownloadRealPdf('Quote', q)}
-                        title="Generate & download real PDF via aPDF"
-                        className="inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
-                      >
-                        {downloadingPdfKey === `Quote-${q.id}` ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <FileDown className="h-3 w-3" />
-                        )}
-                        {downloadingPdfKey === `Quote-${q.id}` ? 'Generating...' : 'Download PDF'}
-                      </button>
-                      {canManage && (
-                        <button
-                          type="button"
-                          onClick={() => openEmailDocModal('Quote', q)}
-                          title="Email quote to client"
-                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+
+                      {isMenuOpen && openQuoteMenu && (
+                        <div
+                          role="menu"
+                          onClick={(e) => e.stopPropagation()}
+                          style={{
+                            position: 'fixed',
+                            top: openQuoteMenu.openUp ? undefined : `${openQuoteMenu.top}px`,
+                            bottom: openQuoteMenu.openUp
+                              ? `${window.innerHeight - openQuoteMenu.top}px`
+                              : undefined,
+                            right: `${openQuoteMenu.right}px`,
+                          }}
+                          className="z-50 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1.5 text-left shadow-xl ring-1 ring-black/5"
                         >
-                          <Mail className="h-3 w-3" />
-                          Email
-                        </button>
-                      )}
-                      {q.status === 'Draft' && canManage && (
-                        <button
-                          type="button"
-                          onClick={() => void handleQuoteStatus(q.id, 'Sent')}
-                          className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-800 whitespace-nowrap"
-                        >
-                          Mark Sent
-                        </button>
-                      )}
-                      {(q.status === 'Sent' || q.status === 'Draft') && (
-                        <button
-                          type="button"
-                          onClick={() => void handleQuoteStatus(q.id, 'Approved')}
-                          className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800 whitespace-nowrap"
-                        >
-                          <Check className="h-3 w-3" />
-                          Approve
-                        </button>
-                      )}
-                      {q.status === 'Approved' && canManage && !q.converted_invoice_id && (
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => void handleConvertQuote(q.id)}
-                          className="rounded bg-blue-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-800 whitespace-nowrap"
-                        >
-                          Convert to Invoice
-                        </button>
+                          <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                            Document
+                          </div>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenQuoteMenu(null);
+                              setPrintModeHint('print');
+                              setPdfModalError(null);
+                              setPrintDoc({ kind: 'Quote', data: q });
+                            }}
+                            className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                          >
+                            <FileText className="h-3.5 w-3.5 text-slate-400" />
+                            Preview Quote
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenQuoteMenu(null);
+                              triggerPrintOrPdf('Quote', q, 'print');
+                            }}
+                            className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                          >
+                            <Printer className="h-3.5 w-3.5 text-slate-400" />
+                            Print
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={downloadingPdfKey === `Quote-${q.id}`}
+                            onClick={() => {
+                              setOpenQuoteMenu(null);
+                              void handleDownloadRealPdf('Quote', q);
+                            }}
+                            className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+                          >
+                            {downloadingPdfKey === `Quote-${q.id}` ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <FileDown className="h-3.5 w-3.5" />
+                            )}
+                            {downloadingPdfKey === `Quote-${q.id}` ? 'Generating PDF...' : 'Download PDF'}
+                          </button>
+
+                          {canManage && (
+                            <>
+                              <div className="my-1 border-t border-slate-100" />
+                              <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                Communication
+                              </div>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenQuoteMenu(null);
+                                  openEmailDocModal('Quote', q);
+                                }}
+                                className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                              >
+                                <Mail className="h-3.5 w-3.5 text-slate-400" />
+                                Email Quote
+                              </button>
+                            </>
+                          )}
+
+                          {(q.status === 'Draft' ||
+                            q.status === 'Sent' ||
+                            (q.status === 'Approved' && canManage && !q.converted_invoice_id)) && (
+                            <>
+                              <div className="my-1 border-t border-slate-100" />
+                              <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                Workflow
+                              </div>
+                              {q.status === 'Draft' && canManage && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenQuoteMenu(null);
+                                    void handleQuoteStatus(q.id, 'Sent');
+                                  }}
+                                  className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-blue-700 hover:bg-blue-50"
+                                >
+                                  <Mail className="h-3.5 w-3.5" />
+                                  Mark as Sent
+                                </button>
+                              )}
+                              {(q.status === 'Sent' || q.status === 'Draft') && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenQuoteMenu(null);
+                                    void handleQuoteStatus(q.id, 'Approved');
+                                  }}
+                                  className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-emerald-800 hover:bg-emerald-50"
+                                >
+                                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                  Approve Quote
+                                </button>
+                              )}
+                              {q.status === 'Approved' && canManage && !q.converted_invoice_id && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  disabled={saving}
+                                  onClick={() => {
+                                    setOpenQuoteMenu(null);
+                                    void handleConvertQuote(q.id);
+                                  }}
+                                  className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+                                >
+                                  <FileText className="h-3.5 w-3.5" />
+                                  Convert to Invoice
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
                       )}
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
       {/* Payments & Paystack Logs */}
       {subTab === 'payments' && (
-        <div className="no-print space-y-5">
+        <div className="no-print space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex-1 min-w-[220px] max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={paymentSearch}
+                onChange={(e) => setPaymentSearch(e.target.value)}
+                placeholder="Search receipt #, invoice #, client, ref..."
+                className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={paymentMethodFilter}
+                onChange={(e) => setPaymentMethodFilter(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-blue-600 focus:outline-none"
+              >
+                <option value="all">All Methods</option>
+                <option value="Mobile Money">Mobile Money</option>
+                <option value="Bank Transfer">Bank Transfer</option>
+                <option value="Card Gateway">Card Gateway</option>
+                <option value="Cash">Cash</option>
+              </select>
+              <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                {filteredPayments.length} of {payments.length}
+              </span>
+            </div>
+          </div>
+
           <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
             <table className="w-full text-left text-xs">
               <thead>
@@ -1607,20 +1928,22 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                   <th className="px-5 py-2.5">Receipt</th>
                   <th className="px-4 py-2.5">Invoice &amp; Client</th>
                   <th className="px-4 py-2.5">Method &amp; Reference</th>
-                  <th className="px-4 py-2.5">Date</th>
+                  <th className="px-4 py-2.5 whitespace-nowrap">Date</th>
                   <th className="px-4 py-2.5">Recorded By</th>
-                  <th className="px-5 py-2.5 text-right">Amount</th>
+                  <th className="px-5 py-2.5 text-right whitespace-nowrap">Amount</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {payments.length === 0 ? (
+                {filteredPayments.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-5 py-8 text-center text-slate-400">
-                      No completed payment receipts recorded yet.
+                      {payments.length === 0
+                        ? 'No completed payment receipts recorded yet.'
+                        : 'No payments match your search or method filter.'}
                     </td>
                   </tr>
                 ) : (
-                  payments.map((p) => (
+                  filteredPayments.map((p) => (
                     <tr key={p.id} className="hover:bg-slate-50">
                       <td className="px-5 py-3 font-mono font-semibold text-slate-900">
                         {p.receipt_number}

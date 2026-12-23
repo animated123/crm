@@ -5,6 +5,7 @@ import {
   CheckSquare,
   Clock,
   Download,
+  FileDown,
   Lock,
   Mail,
   Maximize2,
@@ -24,6 +25,7 @@ import {
   formatTimestamp,
   getSlaCountdown,
 } from '../lib/api.ts';
+import { SignaturePad } from './SignaturePad.tsx';
 import type {
   AssetRecord,
   ClientRecord,
@@ -116,6 +118,7 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
   const [techNotes, setTechNotes] = useState('');
   const [hoursLogged, setHoursLogged] = useState('0');
   const [signoffName, setSignoffName] = useState('');
+  const [signatureData, setSignatureData] = useState<string | null>(null);
 
   // Part allocation state
   const [partStockId, setPartStockId] = useState<string>('');
@@ -168,6 +171,7 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
         setTechNotes(data.jobcard.technician_notes || '');
         setHoursLogged(String(data.jobcard.hours_logged ?? 0));
         setSignoffName(data.jobcard.client_signoff_name || '');
+        setSignatureData(data.jobcard.client_signature_data || null);
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Unable to load ticket');
@@ -271,6 +275,7 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
           technician_notes: techNotes,
           hours_logged: Number(hoursLogged || 0),
           client_signoff_name: signoffName.trim() || null,
+          client_signature_data: signatureData,
         }),
       });
       await onRefreshAll();
@@ -893,10 +898,29 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                         <h4 className="font-display text-xs font-semibold uppercase tracking-wide text-slate-500">
                           Jobcard Checklist ({detailData.jobcard.jobcard_number})
                         </h4>
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-xs text-slate-600 tabular-nums">
                             {doneChecks}/{totalChecks} done · {detailData.jobcard.hours_logged}h
                           </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void downloadAuthenticatedFile(
+                                `/jobcards/${detailData.jobcard!.id}/pdf`,
+                                `Jobcard-${detailData.jobcard!.jobcard_number}.pdf`,
+                              ).catch((err) =>
+                                setActionError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Unable to download jobcard PDF',
+                                ),
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+                          >
+                            <FileDown className="h-3.5 w-3.5" />
+                            Jobcard PDF
+                          </button>
                           {!isClient && totalChecks > 0 && (
                             <button
                               type="button"
@@ -1013,6 +1037,14 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                           </div>
                         </div>
 
+                        <div className="sm:col-span-2">
+                          <SignaturePad
+                            value={signatureData}
+                            onChange={setSignatureData}
+                            disabled={saving}
+                          />
+                        </div>
+
                         {/* Sticky-friendly Mobile Sign-Off Action Bar */}
                         <div className="flex flex-col-reverse gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:col-span-2 sm:flex-row sm:items-center sm:justify-between">
                           <div className="text-[11px] text-slate-600">
@@ -1063,6 +1095,18 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                             {formatTimestamp(detailData.jobcard.client_signoff_at)}
                           </div>
                         )}
+                        {detailData.jobcard.client_signature_data &&
+                          detailData.jobcard.client_signature_data.startsWith(
+                            'data:image/png;base64,',
+                          ) && (
+                            <div className="mt-2">
+                              <img
+                                src={detailData.jobcard.client_signature_data}
+                                alt="Client signature"
+                                className="h-20 w-auto rounded border border-slate-200 bg-white p-1"
+                              />
+                            </div>
+                          )}
                       </div>
                     )}
 

@@ -150,6 +150,8 @@ export function initDatabase(): void {
       auth_provider TEXT NOT NULL DEFAULT 'local',
       firebase_uid TEXT,
       active INTEGER NOT NULL DEFAULT 1,
+      failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+      locked_until TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -416,6 +418,7 @@ export function initDatabase(): void {
       photos_json TEXT NOT NULL DEFAULT '[]',
       client_signoff_name TEXT,
       client_signoff_at TEXT,
+      client_signature_data TEXT,
       hours_logged REAL NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -593,6 +596,183 @@ export function initDatabase(): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_id INTEGER,
+      actor_name TEXT NOT NULL DEFAULT 'System',
+      actor_email TEXT NOT NULL DEFAULT '',
+      actor_role TEXT NOT NULL DEFAULT 'System',
+      action TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT,
+      entity_label TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      ip_address TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON audit_logs(entity_type, entity_id);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
+
+    CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
+    BEFORE UPDATE ON audit_logs
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_logs is immutable');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_delete
+    BEFORE DELETE ON audit_logs
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_logs is immutable');
+    END;
+
+    CREATE TABLE IF NOT EXISTS suppliers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      supplier_code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL UNIQUE,
+      contact_person TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      address TEXT NOT NULL DEFAULT '',
+      tax_id TEXT NOT NULL DEFAULT '',
+      payment_terms TEXT NOT NULL DEFAULT 'Net 30',
+      lead_time_days INTEGER NOT NULL DEFAULT 7,
+      status TEXT NOT NULL DEFAULT 'Active' CHECK(status IN ('Active', 'Inactive')),
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS purchase_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      po_number TEXT NOT NULL UNIQUE,
+      supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL,
+      supplier_name TEXT NOT NULL,
+      restock_draft_id INTEGER REFERENCES restock_drafts(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'Draft' CHECK(status IN ('Draft', 'Sent', 'Partially Received', 'Received', 'Cancelled')),
+      expected_date TEXT NOT NULL DEFAULT '',
+      subtotal REAL NOT NULL DEFAULT 0,
+      tax_rate REAL NOT NULL DEFAULT 0,
+      tax_amount REAL NOT NULL DEFAULT 0,
+      total_amount REAL NOT NULL DEFAULT 0,
+      notes TEXT NOT NULL DEFAULT '',
+      emailed_at TEXT,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS purchase_order_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      po_id INTEGER NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+      stock_item_id INTEGER REFERENCES stock_items(id) ON DELETE SET NULL,
+      description TEXT NOT NULL,
+      qty_ordered REAL NOT NULL DEFAULT 1,
+      qty_received REAL NOT NULL DEFAULT 0,
+      unit_cost REAL NOT NULL DEFAULT 0,
+      line_total REAL NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS goods_received_notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      grn_number TEXT NOT NULL UNIQUE,
+      po_id INTEGER NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+      supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL,
+      delivery_note_ref TEXT NOT NULL DEFAULT '',
+      received_date TEXT NOT NULL,
+      received_by TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS grn_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      grn_id INTEGER NOT NULL REFERENCES goods_received_notes(id) ON DELETE CASCADE,
+      po_item_id INTEGER NOT NULL REFERENCES purchase_order_items(id) ON DELETE CASCADE,
+      stock_item_id INTEGER REFERENCES stock_items(id) ON DELETE SET NULL,
+      qty_received REAL NOT NULL DEFAULT 0,
+      serial_numbers_json TEXT NOT NULL DEFAULT '[]',
+      notes TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS stock_serial_units (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      stock_item_id INTEGER NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
+      serial_number TEXT NOT NULL UNIQUE,
+      mac_address TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'In Stock' CHECK(status IN ('In Stock', 'Reserved', 'Issued', 'RMA / Defective', 'Returned', 'Decommissioned')),
+      supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL,
+      po_id INTEGER REFERENCES purchase_orders(id) ON DELETE SET NULL,
+      grn_id INTEGER REFERENCES goods_received_notes(id) ON DELETE SET NULL,
+      client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+      site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL,
+      jobcard_id INTEGER REFERENCES jobcards(id) ON DELETE SET NULL,
+      warranty_expiry TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_stock_serial_units_item ON stock_serial_units(stock_item_id, status);
+
+    CREATE TABLE IF NOT EXISTS rma_claims (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      rma_number TEXT NOT NULL UNIQUE,
+      client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+      site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL,
+      asset_id INTEGER REFERENCES assets(id) ON DELETE SET NULL,
+      stock_item_id INTEGER REFERENCES stock_items(id) ON DELETE SET NULL,
+      stock_serial_unit_id INTEGER REFERENCES stock_serial_units(id) ON DELETE SET NULL,
+      supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL,
+      vendor_rma_ref TEXT NOT NULL DEFAULT '',
+      serial_number TEXT NOT NULL DEFAULT '',
+      loaner_serial_number TEXT NOT NULL DEFAULT '',
+      loaner_stock_unit_id INTEGER REFERENCES stock_serial_units(id) ON DELETE SET NULL,
+      warranty_status TEXT NOT NULL DEFAULT 'Under Warranty' CHECK(warranty_status IN ('Under Warranty', 'Extended / AMC', 'Out of Warranty', 'Unknown')),
+      issue_description TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Logged' CHECK(status IN ('Logged', 'Sent to Vendor', 'Under Repair', 'Replacement Issued', 'Returned to Client', 'Closed', 'Rejected')),
+      sent_date TEXT NOT NULL DEFAULT '',
+      expected_return_date TEXT NOT NULL DEFAULT '',
+      returned_date TEXT NOT NULL DEFAULT '',
+      resolution_notes TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS team_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      channel TEXT NOT NULL DEFAULT 'general' CHECK(channel IN ('general', 'shift-handover', 'field-ops', 'billing')),
+      author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      author_name TEXT NOT NULL,
+      author_role TEXT NOT NULL,
+      body TEXT NOT NULL,
+      ticket_id INTEGER REFERENCES tickets(id) ON DELETE SET NULL,
+      mentions_json TEXT NOT NULL DEFAULT '[]',
+      pinned INTEGER NOT NULL DEFAULT 0,
+      shift_label TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_team_messages_channel ON team_messages(channel, id DESC);
+
+    CREATE TABLE IF NOT EXISTS team_mentions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      mentioned_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      source_type TEXT NOT NULL CHECK(source_type IN ('team_chat', 'ticket_note')),
+      source_id INTEGER NOT NULL,
+      ticket_id INTEGER REFERENCES tickets(id) ON DELETE CASCADE,
+      channel TEXT NOT NULL DEFAULT 'general',
+      actor_name TEXT NOT NULL,
+      excerpt TEXT NOT NULL,
+      is_read INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_team_mentions_user ON team_mentions(mentioned_user_id, is_read, id DESC);
   `);
 
   // Safe column migration for existing SQLite files
@@ -602,6 +782,12 @@ export function initDatabase(): void {
   }
   if (!userCols.some((c) => c.name === 'firebase_uid')) {
     db.exec('ALTER TABLE users ADD COLUMN firebase_uid TEXT;');
+  }
+  if (!userCols.some((c) => c.name === 'failed_login_attempts')) {
+    db.exec('ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!userCols.some((c) => c.name === 'locked_until')) {
+    db.exec('ALTER TABLE users ADD COLUMN locked_until TEXT;');
   }
 
   const ticketCols = db.prepare('PRAGMA table_info(tickets)').all() as Array<{ name: string }>;
@@ -626,6 +812,12 @@ export function initDatabase(): void {
   }
   if (!expenseColNames.has('receipt_content_type')) {
     db.exec("ALTER TABLE company_expenses ADD COLUMN receipt_content_type TEXT NOT NULL DEFAULT '';");
+  }
+
+  const jobcardCols = db.prepare('PRAGMA table_info(jobcards)').all() as Array<{ name: string }>;
+  const jobcardColNames = new Set(jobcardCols.map((c) => c.name));
+  if (!jobcardColNames.has('client_signature_data')) {
+    db.exec('ALTER TABLE jobcards ADD COLUMN client_signature_data TEXT;');
   }
 
   // Migrate ticket_messages CHECK constraint if existing table lacks 'internal_note'

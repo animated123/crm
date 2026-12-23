@@ -21,6 +21,7 @@ import { broadcastEvent } from './realtime.ts';
 import {
   checkSlaCutoffsAndNotify,
   dispatchTicketNotification,
+  getBillingFromAddress,
   getNotificationsFromAddress,
   getSupportFromAddress,
 } from './services/emailService.ts';
@@ -73,10 +74,13 @@ import {
   buildClientStatementHtml,
   buildCommercialDocumentHtml,
   buildExpenseReportHtml,
+  buildJobcardPdfHtml,
   generatePdfBufferFromHtml,
   getApdfConfigStatus,
+  isValidPngSignatureDataUri,
   type PdfClientDetails,
 } from './services/pdfService.ts';
+import { runDailyAutomationChecks } from './services/schedulerService.ts';
 import {
   buildClientStatementData,
   emailClientStatement,
@@ -100,6 +104,18 @@ import {
   getExpenseManagerOverview,
   updateCompanyExpense,
 } from './services/expenseService.ts';
+import { logAuditEvent } from './services/auditService.ts';
+import {
+  clearFailedLogins,
+  createRateLimiter,
+  getUserLockoutStatus,
+  LOGIN_MAX_FAILED_ATTEMPTS,
+  recordFailedLogin,
+} from './services/rateLimitService.ts';
+import {
+  processInternalMentions,
+  registerOperationsRoutes,
+} from './routes/operationsRoutes.ts';
 import type {
   CampaignAudienceFilter,
   CommercialLineItem,
@@ -368,8 +384,32 @@ export function createApiRouter(): Router {
     res.json({ ok: true, service: 'codexict-crm', timestamp: new Date().toISOString() });
   });
 
+  const authLoginLimiter = createRateLimiter({
+    keyPrefix: 'auth_login',
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    message: 'Too many sign-in attempts from this network. Please wait before trying again.',
+  });
+  const authAccountLimiter = createRateLimiter({
+    keyPrefix: 'auth_register',
+    windowMs: 60 * 60 * 1000,
+    max: 10,
+    message: 'Too many account creation requests. Please try again later.',
+  });
+  const authGoogleLimiter = createRateLimiter({
+    keyPrefix: 'auth_google',
+    windowMs: 15 * 60 * 1000,
+    max: 25,
+  });
+  const webhookLimiter = createRateLimiter({
+    keyPrefix: 'webhook',
+    windowMs: 60 * 1000,
+    max: 90,
+    message: 'Webhook rate limit exceeded.',
+  });
+
   // ── Auth ───────────────────────────────────────────────────────────────────
-  router.post('/auth/login', (req, res) => {
+  router.post('/auth/login', authLoginLimiter, (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
     if (!email || !password) {
@@ -380,10 +420,38 @@ export function createApiRouter(): Router {
       .prepare('SELECT * FROM users WHERE LOWER(email) = ? AND active = 1')
       .get(email) as (UserAccount & { password_hash: string }) | undefined;
 
+    if (row) {
+      const lockStatus = getUserLockoutStatus(row.id);
+      if (lockStatus.locked) {
+        res.status(423).json({
+          error: `Account temporarily locked due to repeated failed sign-in attempts. Try again in ${lockStatus.remainingMinutes} minute${lockStatus.remainingMinutes === 1 ? '' : 's'} or ask an Administrator to unlock your account.`,
+          locked_until: lockStatus.lockedUntil,
+        });
+        return;
+      }
+    }
+
     if (!row || !verifyPassword(password, row.password_hash)) {
+      if (row) {
+        const result = recordFailedLogin({
+          userId: row.id,
+          email: row.email,
+          name: row.name,
+          req,
+        });
+        if (result.locked) {
+          res.status(423).json({
+            error: `Too many failed attempts (${LOGIN_MAX_FAILED_ATTEMPTS}). Account locked for 15 minutes.`,
+            locked_until: result.lockedUntil,
+          });
+          return;
+        }
+      }
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
+
+    clearFailedLogins(row.id);
 
     if (isAutoAdminEmail(row.email) && (row.role !== 'Admin' || row.client_id !== null)) {
       db.prepare(
@@ -393,7 +461,16 @@ export function createApiRouter(): Router {
       row.client_id = null;
     }
 
-    const { password_hash: _ph, ...user } = row;
+    const { password_hash: _ph, failed_login_attempts: _fa, locked_until: _lu, ...user } = row;
+    logAuditEvent({
+      actor: user,
+      action: 'AUTH_LOGIN_SUCCESS',
+      entityType: 'user',
+      entityId: user.id,
+      entityLabel: user.email,
+      summary: `${user.name} (${user.role}) signed in.`,
+      req,
+    });
     const token = signToken(user);
     setSessionCookie(req, res, token);
     res.json({ token, user });
@@ -405,7 +482,7 @@ export function createApiRouter(): Router {
     });
   });
 
-  router.post('/auth/register', (req, res) => {
+  router.post('/auth/register', authAccountLimiter, (req, res) => {
     const name = String(req.body?.name || '').trim();
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
@@ -489,7 +566,7 @@ export function createApiRouter(): Router {
     res.status(201).json({ token, user: createdUser });
   });
 
-  router.post('/auth/setup-admin', (req, res) => {
+  router.post('/auth/setup-admin', authAccountLimiter, (req, res) => {
     const totalUsers = (db.prepare('SELECT COUNT(*) as cnt FROM users').get() as { cnt: number }).cnt;
     if (totalUsers > 0) {
       res.status(403).json({
@@ -564,7 +641,7 @@ export function createApiRouter(): Router {
     res.sendFile(resolved.filePath);
   });
 
-  router.post('/auth/firebase-google', async (req, res) => {
+  router.post('/auth/firebase-google', authGoogleLimiter, async (req, res) => {
     const idToken = String(req.body?.idToken || '').trim();
     if (!idToken) {
       res.status(400).json({ error: 'Firebase ID token is required.' });
@@ -747,7 +824,7 @@ export function createApiRouter(): Router {
   });
 
   // ── Payment Webhook (Gateway Callback, verified via HMAC) ──────────────────
-  router.post('/payments/webhook', (req, res) => {
+  router.post('/payments/webhook', webhookLimiter, (req, res) => {
     const rawBody = (req as Request & { rawBody?: string }).rawBody || JSON.stringify(req.body || {});
     const signature = String(
       req.headers['x-paystack-signature'] || req.headers['x-webhook-signature'] || '',
@@ -787,7 +864,7 @@ export function createApiRouter(): Router {
   });
 
   // ── Paystack Webhook (HMAC-SHA512 raw-body signature verified) ─────────────
-  router.post('/payments/paystack/webhook', async (req, res) => {
+  router.post('/payments/paystack/webhook', webhookLimiter, async (req, res) => {
     const rawBody = (req as Request & { rawBody?: string }).rawBody || '';
     const signature = String(req.headers['x-paystack-signature'] || '');
     try {
@@ -834,11 +911,11 @@ export function createApiRouter(): Router {
     }
   };
 
-  router.post('/webhooks/inbound-email', handleInboundEmailWebhook);
-  router.post('/inbound-email/webhook', handleInboundEmailWebhook);
+  router.post('/webhooks/inbound-email', webhookLimiter, handleInboundEmailWebhook);
+  router.post('/inbound-email/webhook', webhookLimiter, handleInboundEmailWebhook);
 
   // ── Resend Receiving Inbound Webhook (Svix raw-body signature verified) ──
-  router.post('/webhooks/resend-inbound', async (req, res) => {
+  router.post('/webhooks/resend-inbound', webhookLimiter, async (req, res) => {
     const rawBody = (req as Request & { rawBody?: string }).rawBody || '';
     const svixId = String(req.headers['svix-id'] || '');
     const svixTimestamp = String(req.headers['svix-timestamp'] || '');
@@ -869,12 +946,81 @@ export function createApiRouter(): Router {
   // All routes below require valid Bearer authentication
   router.use(requireAuth);
 
+  // Global automatic audit trail for state-changing authenticated mutations
+  const AUTO_AUDIT_PREFIXES = new Set([
+    'invoices',
+    'quotes',
+    'payments',
+    'tickets',
+    'jobcards',
+    'projects',
+    'expenses',
+    'clients',
+    'sites',
+    'assets',
+    'amc',
+    'stock',
+    'users',
+    'settings',
+    'email-templates',
+    'campaigns',
+  ]);
+  const SKIP_AUTO_AUDIT_PATHS = new Set([
+    '/team/messages',
+    '/team/mentions/mark-read',
+    '/auth/logout',
+  ]);
+  router.use((req: AuthenticatedRequest, res, next) => {
+    const method = req.method.toUpperCase();
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      next();
+      return;
+    }
+    const cleanPath = req.path.split('?')[0];
+    if (SKIP_AUTO_AUDIT_PATHS.has(cleanPath)) {
+      next();
+      return;
+    }
+    const segs = cleanPath.split('/').filter(Boolean);
+    const rootEntity = segs[0] || '';
+    if (!AUTO_AUDIT_PREFIXES.has(rootEntity)) {
+      next();
+      return;
+    }
+    res.on('finish', () => {
+      if (res.statusCode >= 400 || res.locals?.auditLogged) return;
+      if (!req.user) return;
+      const numericId = segs.find((s) => /^\d+$/.test(s)) || null;
+      const actionVerb =
+        method === 'POST'
+          ? 'CREATE'
+          : method === 'DELETE'
+            ? 'DELETE'
+            : 'UPDATE';
+      logAuditEvent({
+        actor: req.user,
+        action: `${rootEntity.replace(/-/g, '_').toUpperCase()}_${actionVerb}`,
+        entityType: rootEntity,
+        entityId: numericId,
+        entityLabel: cleanPath,
+        summary: `${method} ${cleanPath} completed (${res.statusCode}).`,
+        metadata: req.body && typeof req.body === 'object' ? req.body : {},
+        req,
+      });
+    });
+    next();
+  });
+
+  // Register modular procurement, audit, serial, RMA, and team chat routes
+  registerOperationsRoutes(router);
+
   // ── Admin: System Users Management ─────────────────────────────────────────
   router.get('/users', requireRoles('Admin'), (_req, res) => {
     const rows = db
       .prepare(
         `SELECT u.id, u.name, u.email, u.role, u.phone, u.specialty, u.avatar_url, u.client_id,
-                c.name as client_name, u.auth_provider, u.firebase_uid, u.active, u.created_at
+                c.name as client_name, u.auth_provider, u.firebase_uid, u.active,
+                u.failed_login_attempts, u.locked_until, u.created_at
          FROM users u
          LEFT JOIN clients c ON c.id = u.client_id
          ORDER BY u.id DESC`,
@@ -1012,7 +1158,7 @@ export function createApiRouter(): Router {
       return;
     }
 
-    const { name, role, phone, specialty, client_id, active, password } = req.body || {};
+    const { name, role, phone, specialty, client_id, active, password, unlock } = req.body || {};
     const nextRole = (role || existing.role) as UserRole;
     if (!(['Admin', 'Dispatcher', 'Technician', 'Client'] as UserRole[]).includes(nextRole)) {
       res.status(400).json({ error: 'Invalid role specified.' });
@@ -1069,14 +1215,41 @@ export function createApiRouter(): Router {
       id,
     );
 
+    if (unlock === true) {
+      clearFailedLogins(id);
+    }
+
     const updated = db
       .prepare(
         `SELECT u.id, u.name, u.email, u.role, u.phone, u.specialty, u.avatar_url, u.client_id,
-                c.name as client_name, u.auth_provider, u.firebase_uid, u.active, u.created_at
+                c.name as client_name, u.auth_provider, u.firebase_uid, u.active,
+                u.failed_login_attempts, u.locked_until, u.created_at
          FROM users u LEFT JOIN clients c ON c.id = u.client_id
          WHERE u.id = ?`,
       )
       .get(id) as unknown as UserAccount;
+
+    res.locals.auditLogged = true;
+    logAuditEvent({
+      actor: req.user,
+      action: unlock === true ? 'USER_ACCOUNT_UNLOCKED' : 'USER_UPDATED',
+      entityType: 'user',
+      entityId: id,
+      entityLabel: existing.email,
+      summary:
+        unlock === true
+          ? `Unlocked account ${existing.email}.`
+          : `Updated ${existing.email}: role ${existing.role} -> ${nextRole}, active ${existing.active} -> ${nextActive}${password ? ' (password reset)' : ''}.`,
+      metadata: {
+        previous_role: existing.role,
+        next_role: nextRole,
+        previous_active: existing.active,
+        next_active: nextActive,
+        password_reset: Boolean(password),
+        unlocked: unlock === true,
+      },
+      req,
+    });
 
     broadcastEvent('users:updated', { userId: id });
     res.json({ item: updated });
@@ -1107,12 +1280,23 @@ export function createApiRouter(): Router {
     });
   });
 
-  router.patch('/settings', requireRoles('Admin'), (req, res) => {
+  router.patch('/settings', requireRoles('Admin'), (req: AuthenticatedRequest, res) => {
     const updated = updateAppSettings(req.body || {});
     const fb = getFirebaseRuntimeStatus();
     const inbound = getInboundEmailConfigStatus();
     const paystack = getPaystackConfigStatus();
     const apdf = getApdfConfigStatus();
+    res.locals.auditLogged = true;
+    logAuditEvent({
+      actor: req.user,
+      action: 'APP_SETTINGS_UPDATED',
+      entityType: 'settings',
+      entityId: 'app_settings',
+      entityLabel: 'Workspace Settings',
+      summary: `Updated app settings fields: ${Object.keys(req.body || {}).join(', ') || 'none'}.`,
+      metadata: { updated_keys: Object.keys(req.body || {}), changes: req.body || {} },
+      req,
+    });
     broadcastEvent('settings:updated', { updated_at: updated.updated_at });
     res.json({
       settings: updated,
@@ -1205,6 +1389,103 @@ export function createApiRouter(): Router {
     });
     res.json({ item: result });
   });
+
+  router.post('/settings/test-sender', requireRoles('Admin'), async (req: AuthenticatedRequest, res) => {
+    const channelRaw = String(req.body?.channel || 'helpdesk').trim().toLowerCase();
+    const channel: 'helpdesk' | 'billing' | 'notifications' | null =
+      channelRaw === 'helpdesk' || channelRaw === 'billing' || channelRaw === 'notifications'
+        ? channelRaw
+        : null;
+    if (!channel) {
+      res.status(400).json({ error: 'Channel must be helpdesk, billing, or notifications.' });
+      return;
+    }
+
+    const recipientEmail = String(req.body?.recipient_email || req.user!.email)
+      .trim()
+      .toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+      res.status(400).json({ error: 'Valid recipient email is required.' });
+      return;
+    }
+
+    const settings = getAppSettings();
+    const fromAddress =
+      channel === 'billing'
+        ? getBillingFromAddress()
+        : channel === 'notifications'
+          ? getNotificationsFromAddress()
+          : getSupportFromAddress();
+    const channelLabel =
+      channel === 'billing'
+        ? 'Billing (Invoices & Quotes)'
+        : channel === 'notifications'
+          ? 'Notifications (Campaigns & Alerts)'
+          : 'Helpdesk (Support Tickets)';
+    const eventType =
+      channel === 'billing'
+        ? 'INVOICE_SENDER_TEST'
+        : channel === 'notifications'
+          ? 'NOTIFICATIONS_SENDER_TEST'
+          : 'RESEND_SETTINGS_TEST';
+
+    const replyToAddr =
+      channel === 'helpdesk'
+        ? `support+TKT-TEST@${settings.resend_receiving_domain}`
+        : fromAddress;
+
+    const subject = `[ISMP Sender Test] ${channelLabel}`;
+    const bodyText = [
+      `Hello ${req.user!.name},`,
+      '',
+      `This diagnostic email verifies outbound delivery for the ${channelLabel} sender channel.`,
+      `Configured From: ${fromAddress}`,
+      `Reply-To: ${replyToAddr}`,
+      `Sent At: ${new Date().toISOString()}`,
+    ].join('\n');
+
+    const escapeBasic = (v: string) =>
+      v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+    const html = `<!DOCTYPE html><html><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e293b;padding:24px;max-width:560px;margin:0 auto;">
+      <h2 style="margin:0 0 10px 0;font-size:18px;color:#0f172a;">ISMP Sender Verification</h2>
+      <p style="margin:0 0 14px 0;font-size:13px;">This diagnostic test confirms delivery for the <strong>${escapeBasic(channelLabel)}</strong> channel.</p>
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px;font-size:12px;line-height:1.6;">
+        <div><strong>From:</strong> ${escapeBasic(fromAddress)}</div>
+        <div><strong>Reply-To:</strong> ${escapeBasic(replyToAddr)}</div>
+        <div><strong>Recipient:</strong> ${escapeBasic(recipientEmail)}</div>
+      </div>
+    </body></html>`;
+
+    const result = await dispatchTicketNotification({
+      ticketId: null,
+      recipientEmail,
+      recipientName: req.user!.name,
+      eventType,
+      subject,
+      bodyText,
+      html,
+      fromAddress,
+      replyTo: replyToAddr,
+    });
+
+    res.json({ item: result, channel, from_address: fromAddress });
+  });
+
+  router.post(
+    '/automation/run-checks',
+    requireRoles('Admin', 'Dispatcher'),
+    async (_req: AuthenticatedRequest, res) => {
+      try {
+        const summary = await runDailyAutomationChecks();
+        res.json({ summary });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Automation check failed.',
+        });
+      }
+    },
+  );
 
   // ── Admin: HTML Email Templates ────────────────────────────────────────────
   router.get('/email-templates', requireRoles('Admin'), (_req, res) => {
@@ -1640,6 +1921,16 @@ export function createApiRouter(): Router {
     const result = resetOperationalData({
       removeNonAdminUsers: !keepStaff,
       removeDemoUsers: true,
+    });
+    res.locals.auditLogged = true;
+    logAuditEvent({
+      actor: (req as AuthenticatedRequest).user,
+      action: 'WORKSPACE_RESET',
+      entityType: 'settings',
+      entityId: 'workspace',
+      entityLabel: 'Operational Data Reset',
+      summary: `Reset operational workspace records (keep_staff=${keepStaff}).`,
+      req,
     });
     broadcastEvent('workspace:reset', { remaining_admins: result.remaining_admins });
     res.json({ ok: true, ...result });
@@ -4526,7 +4817,19 @@ export function createApiRouter(): Router {
       return hydrateTicketMessage(row);
     });
 
-    if (!isInternal) {
+    if (isInternal) {
+      void processInternalMentions({
+        body: rawBody,
+        actor: user,
+        sourceType: 'ticket_note',
+        sourceId: Number((saved as { id?: number })?.id || 0),
+        channel: 'ticket-note',
+        ticketId,
+        ticketCode: codeLabel,
+      }).catch(() => {
+        // Non-fatal mention notification guard
+      });
+    } else {
       if (user.role === 'Client') {
         if (ticket.assigned_tech_id) {
           const tech = db
@@ -4865,6 +5168,92 @@ export function createApiRouter(): Router {
     res.json({ items: rows.map((r) => hydrateJobcard(r)) });
   });
 
+  router.get('/jobcards/:id/pdf', async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid jobcard ID.' });
+      return;
+    }
+
+    const row = db
+      .prepare(
+        `SELECT j.*, t.ticket_number, t.ticket_code, t.title as ticket_title, t.priority as ticket_priority, t.category as ticket_category, t.client_id,
+                c.name as client_name, s.name as site_name, s.address as site_address, a.name as asset_name, u.name as technician_name
+         FROM jobcards j
+         JOIN tickets t ON t.id = j.ticket_id
+         JOIN clients c ON c.id = t.client_id
+         JOIN sites s ON s.id = t.site_id
+         LEFT JOIN assets a ON a.id = t.asset_id
+         LEFT JOIN users u ON u.id = j.technician_id
+         WHERE j.id = ?`,
+      )
+      .get(id) as (Record<string, unknown> & { client_id: number; jobcard_number: string }) | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'Jobcard not found.' });
+      return;
+    }
+
+    if (req.user!.role === 'Client' && row.client_id !== req.user!.client_id) {
+      res.status(403).json({ error: 'You do not have access to this jobcard.' });
+      return;
+    }
+
+    const hydrated = hydrateJobcard(row) as Record<string, unknown>;
+    const settings = getAppSettings();
+    const html = buildJobcardPdfHtml(
+      {
+        jobcard_number: String(hydrated.jobcard_number || `JC-${id}`),
+        ticket_number: String(hydrated.ticket_number || ''),
+        ticket_code: hydrated.ticket_code ? String(hydrated.ticket_code) : null,
+        ticket_title: String(hydrated.ticket_title || ''),
+        ticket_priority: hydrated.ticket_priority ? String(hydrated.ticket_priority) : undefined,
+        ticket_category: hydrated.ticket_category ? String(hydrated.ticket_category) : undefined,
+        client_name: String(hydrated.client_name || 'Client'),
+        site_name: String(hydrated.site_name || ''),
+        site_address: hydrated.site_address ? String(hydrated.site_address) : undefined,
+        asset_name: hydrated.asset_name ? String(hydrated.asset_name) : null,
+        technician_name: hydrated.technician_name ? String(hydrated.technician_name) : null,
+        status: String(hydrated.status || 'Scheduled'),
+        scheduled_start: hydrated.scheduled_start ? String(hydrated.scheduled_start) : null,
+        scheduled_end: hydrated.scheduled_end ? String(hydrated.scheduled_end) : null,
+        hours_logged: Number(hydrated.hours_logged || 0),
+        checklist: Array.isArray(hydrated.checklist) ? hydrated.checklist : [],
+        diagnosis: String(hydrated.diagnosis || ''),
+        work_summary: String(hydrated.work_summary || ''),
+        technician_notes: String(hydrated.technician_notes || ''),
+        parts: Array.isArray(hydrated.parts) ? hydrated.parts : [],
+        client_signoff_name: hydrated.client_signoff_name ? String(hydrated.client_signoff_name) : null,
+        client_signoff_at: hydrated.client_signoff_at ? String(hydrated.client_signoff_at) : null,
+        client_signature_data: hydrated.client_signature_data
+          ? String(hydrated.client_signature_data)
+          : null,
+        updated_at: hydrated.updated_at ? String(hydrated.updated_at) : null,
+      },
+      settings,
+    );
+
+    const safeFile = String(row.jobcard_number || `JC-${id}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+    if (String(req.query.format || '').toLowerCase() === 'html') {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(html);
+      return;
+    }
+
+    try {
+      const pdfBuffer = await generatePdfBufferFromHtml(html);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="Jobcard-${safeFile}.pdf"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(pdfBuffer);
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : 'Unable to generate jobcard PDF.',
+      });
+    }
+  });
+
   router.patch(
     '/jobcards/:id',
     requireRoles('Admin', 'Dispatcher', 'Technician'),
@@ -4909,6 +5298,7 @@ export function createApiRouter(): Router {
             hours_logged: number;
             client_signoff_name: string | null;
             client_signoff_at: string | null;
+            client_signature_data: string | null;
             cutoff_at: string;
           }
         | undefined;
@@ -4928,8 +5318,23 @@ export function createApiRouter(): Router {
         photos,
         hours_logged,
         client_signoff_name,
+        client_signature_data,
         cutoff_at,
       } = req.body || {};
+
+      let nextSignatureData: string | null = jc.client_signature_data ?? null;
+      if (client_signature_data !== undefined) {
+        if (client_signature_data === null || client_signature_data === '') {
+          nextSignatureData = null;
+        } else if (isValidPngSignatureDataUri(client_signature_data)) {
+          nextSignatureData = client_signature_data.trim();
+        } else {
+          res.status(400).json({
+            error: 'Invalid signature image. Expected a PNG data URL under 250 KB.',
+          });
+          return;
+        }
+      }
 
       const now = new Date().toISOString();
       const nextStatus = status || jc.status;
@@ -4938,7 +5343,9 @@ export function createApiRouter(): Router {
       const nextSignoffName =
         client_signoff_name !== undefined ? client_signoff_name : jc.client_signoff_name;
       const nextSignoffAt =
-        client_signoff_name && !jc.client_signoff_at ? now : jc.client_signoff_at;
+        (client_signoff_name || nextSignatureData) && !jc.client_signoff_at
+          ? now
+          : jc.client_signoff_at;
       const nextHours =
         hours_logged !== undefined ? Number(hours_logged) : Number(jc.hours_logged || 0);
       const nextCutoff = cutoff_at ? new Date(String(cutoff_at)).toISOString() : jc.cutoff_at;
@@ -4955,7 +5362,7 @@ export function createApiRouter(): Router {
       runInTransaction(() => {
         db.prepare(
           `UPDATE jobcards
-           SET status = ?, technician_id = ?, checklist_json = ?, diagnosis = ?, work_summary = ?, technician_notes = ?, photos_json = ?, hours_logged = ?, client_signoff_name = ?, client_signoff_at = ?, cutoff_at = ?, updated_at = ?
+           SET status = ?, technician_id = ?, checklist_json = ?, diagnosis = ?, work_summary = ?, technician_notes = ?, photos_json = ?, hours_logged = ?, client_signoff_name = ?, client_signoff_at = ?, client_signature_data = ?, cutoff_at = ?, updated_at = ?
            WHERE id = ?`,
         ).run(
           nextStatus,
@@ -4968,6 +5375,7 @@ export function createApiRouter(): Router {
           nextHours,
           nextSignoffName,
           nextSignoffAt,
+          nextSignatureData,
           nextCutoff,
           now,
           id,

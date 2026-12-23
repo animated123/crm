@@ -13,6 +13,8 @@ export interface UserAccount {
   auth_provider?: 'local' | 'google' | 'hybrid';
   firebase_uid?: string | null;
   active: number;
+  failed_login_attempts?: number;
+  locked_until?: string | null;
   created_at: string;
 }
 
@@ -478,6 +480,7 @@ export interface JobcardRecord {
   photos: JobcardPhotoItem[];
   client_signoff_name: string | null;
   client_signoff_at: string | null;
+  client_signature_data?: string | null;
   hours_logged: number;
   created_at: string;
   updated_at: string;
@@ -868,6 +871,213 @@ export interface ClientStatementData {
   };
   lines: ClientStatementLine[];
   generated_at: string;
+}
+
+export interface AuditLogRecord {
+  id: number;
+  actor_id: number | null;
+  actor_name: string;
+  actor_email: string;
+  actor_role: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  entity_label: string;
+  summary: string;
+  metadata_json: string;
+  ip_address: string;
+  created_at: string;
+}
+
+export interface SupplierRecord {
+  id: number;
+  supplier_code: string;
+  name: string;
+  contact_person: string;
+  email: string;
+  phone: string;
+  address: string;
+  tax_id: string;
+  payment_terms: string;
+  lead_time_days: number;
+  status: 'Active' | 'Inactive';
+  notes: string;
+  po_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type PurchaseOrderStatus =
+  | 'Draft'
+  | 'Sent'
+  | 'Partially Received'
+  | 'Received'
+  | 'Cancelled';
+
+export interface PurchaseOrderItemRecord {
+  id: number;
+  po_id: number;
+  stock_item_id: number | null;
+  sku?: string;
+  item_name?: string;
+  unit?: string;
+  description: string;
+  qty_ordered: number;
+  qty_received: number;
+  unit_cost: number;
+  line_total: number;
+}
+
+export interface GoodsReceivedNoteItemRecord {
+  id: number;
+  grn_id: number;
+  po_item_id: number;
+  stock_item_id: number | null;
+  description?: string;
+  qty_received: number;
+  serial_numbers_json: string;
+  notes: string;
+}
+
+export interface GoodsReceivedNoteRecord {
+  id: number;
+  grn_number: string;
+  po_id: number;
+  supplier_id: number | null;
+  delivery_note_ref: string;
+  received_date: string;
+  received_by: string;
+  notes: string;
+  created_at: string;
+  items?: GoodsReceivedNoteItemRecord[];
+}
+
+export interface PurchaseOrderRecord {
+  id: number;
+  po_number: string;
+  supplier_id: number | null;
+  supplier_name: string;
+  supplier_email?: string;
+  restock_draft_id: number | null;
+  status: PurchaseOrderStatus;
+  expected_date: string;
+  subtotal: number;
+  tax_rate: number;
+  tax_amount: number;
+  total_amount: number;
+  notes: string;
+  emailed_at: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  items: PurchaseOrderItemRecord[];
+  grns: GoodsReceivedNoteRecord[];
+}
+
+export type StockSerialStatus =
+  | 'In Stock'
+  | 'Reserved'
+  | 'Issued'
+  | 'RMA / Defective'
+  | 'Returned'
+  | 'Decommissioned';
+
+export interface StockSerialUnitRecord {
+  id: number;
+  stock_item_id: number;
+  sku?: string;
+  item_name?: string;
+  category?: string;
+  serial_number: string;
+  mac_address: string;
+  status: StockSerialStatus;
+  supplier_id: number | null;
+  supplier_name?: string | null;
+  po_id: number | null;
+  po_number?: string | null;
+  grn_id: number | null;
+  client_id: number | null;
+  client_name?: string | null;
+  site_id: number | null;
+  site_name?: string | null;
+  jobcard_id: number | null;
+  jobcard_number?: string | null;
+  warranty_expiry: string;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type RmaStatus =
+  | 'Logged'
+  | 'Sent to Vendor'
+  | 'Under Repair'
+  | 'Replacement Issued'
+  | 'Returned to Client'
+  | 'Closed'
+  | 'Rejected';
+
+export interface RmaClaimRecord {
+  id: number;
+  rma_number: string;
+  client_id: number | null;
+  client_name?: string | null;
+  site_id: number | null;
+  site_name?: string | null;
+  asset_id: number | null;
+  asset_name?: string | null;
+  stock_item_id: number | null;
+  stock_sku?: string | null;
+  stock_item_name?: string | null;
+  stock_serial_unit_id: number | null;
+  supplier_id: number | null;
+  supplier_name?: string | null;
+  vendor_rma_ref: string;
+  serial_number: string;
+  loaner_serial_number: string;
+  loaner_stock_unit_id: number | null;
+  warranty_status: 'Under Warranty' | 'Extended / AMC' | 'Out of Warranty' | 'Unknown';
+  issue_description: string;
+  status: RmaStatus;
+  sent_date: string;
+  expected_return_date: string;
+  returned_date: string;
+  resolution_notes: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type TeamChannel = 'general' | 'shift-handover' | 'field-ops' | 'billing';
+
+export interface TeamMessageRecord {
+  id: number;
+  channel: TeamChannel;
+  author_id: number | null;
+  author_name: string;
+  author_role: string;
+  body: string;
+  ticket_id: number | null;
+  ticket_number?: string | null;
+  ticket_code?: string | null;
+  mentions: Array<{ user_id: number; name: string }>;
+  pinned: number;
+  shift_label: string;
+  created_at: string;
+}
+
+export interface TeamMentionRecord {
+  id: number;
+  mentioned_user_id: number;
+  source_type: 'team_chat' | 'ticket_note';
+  source_id: number;
+  ticket_id: number | null;
+  ticket_code?: string | null;
+  channel: string;
+  actor_name: string;
+  excerpt: string;
+  is_read: number;
+  created_at: string;
 }
 
 

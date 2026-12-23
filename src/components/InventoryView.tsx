@@ -1,7 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowDownUp, ClipboardList, Download, FileText, Plus, Upload, X } from 'lucide-react';
 import { apiFetch, formatCurrency, formatTimestamp } from '../lib/api.ts';
+import {
+  PurchaseOrdersPanel,
+  RmaClaimsPanel,
+  SerialUnitsPanel,
+  SuppliersPanel,
+} from './OperationsProcurementPanels.tsx';
 import type {
+  AssetRecord,
+  ClientRecord,
   RestockDraftRecord,
   StockItemRecord,
   StockMovementRecord,
@@ -221,6 +229,8 @@ interface InventoryViewProps {
   stockItems: StockItemRecord[];
   movements: StockMovementRecord[];
   restockDrafts: RestockDraftRecord[];
+  clients?: ClientRecord[];
+  assets?: AssetRecord[];
   onRefreshAll: () => Promise<void>;
 }
 
@@ -229,9 +239,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   stockItems,
   movements,
   restockDrafts,
+  clients = [],
+  assets = [],
   onRefreshAll,
 }) => {
-  const [subTab, setSubTab] = useState<'catalog' | 'movements' | 'restock'>('catalog');
+  const [subTab, setSubTab] = useState<
+    'catalog' | 'movements' | 'restock' | 'suppliers' | 'purchase_orders' | 'serials' | 'rma'
+  >('catalog');
   const [lowOnly, setLowOnly] = useState(false);
   const [search, setSearch] = useState('');
   const [moveModalItem, setMoveModalItem] = useState<StockItemRecord | null>(null);
@@ -334,6 +348,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       body: JSON.stringify({ status }),
     });
     await onRefreshAll();
+  }
+
+  async function handleConvertDraftToPo(draftId: number) {
+    setError(null);
+    try {
+      await apiFetch(`/purchase-orders/from-restock/${draftId}`, { method: 'POST' });
+      await onRefreshAll();
+      setSubTab('purchase_orders');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to convert restock draft to PO');
+    }
   }
 
   const bulkParsedRows = useMemo(() => parseBulkStockText(bulkText), [bulkText]);
@@ -444,7 +469,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       {/* Header Toolbar */}
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1">
+          <div className="inline-flex flex-wrap gap-0.5 rounded-lg border border-slate-200 bg-slate-100 p-1">
             <button
               type="button"
               onClick={() => setSubTab('catalog')}
@@ -458,6 +483,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setSubTab('serials')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                subTab === 'serials'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Serial Units
+            </button>
+            <button
+              type="button"
               onClick={() => setSubTab('movements')}
               className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
                 subTab === 'movements'
@@ -468,18 +504,53 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               Movement Ledger ({movements.length})
             </button>
             {canManage && (
-              <button
-                type="button"
-                onClick={() => setSubTab('restock')}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
-                  subTab === 'restock'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Restock Drafts ({restockDrafts.length})
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('restock')}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                    subTab === 'restock'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Restock Drafts ({restockDrafts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('purchase_orders')}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                    subTab === 'purchase_orders'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  POs &amp; GRN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('suppliers')}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                    subTab === 'suppliers'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Suppliers
+                </button>
+              </>
             )}
+            <button
+              type="button"
+              onClick={() => setSubTab('rma')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                subTab === 'rma'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              RMA / Warranty
+            </button>
           </div>
 
           {subTab === 'catalog' && (
@@ -709,19 +780,28 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       Est. {formatCurrency(d.total_estimated_cost)}
                     </span>
                     {d.status === 'Draft' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleDraftStatus(d.id, 'Ordered')}
-                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
-                      >
-                        Mark Ordered
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleConvertDraftToPo(d.id)}
+                          className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                        >
+                          Convert to PO
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDraftStatus(d.id, 'Ordered')}
+                          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          Mark Ordered
+                        </button>
+                      </>
                     )}
                     {d.status !== 'Received' && (
                       <button
                         type="button"
                         onClick={() => void handleDraftStatus(d.id, 'Received')}
-                        className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800"
+                        className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 whitespace-nowrap"
                       >
                         Receive Into Stock
                       </button>
@@ -748,6 +828,27 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             ))
           )}
         </div>
+      )}
+
+      {subTab === 'suppliers' && canManage && (
+        <SuppliersPanel user={user} onRefreshAll={onRefreshAll} />
+      )}
+
+      {subTab === 'purchase_orders' && canManage && (
+        <PurchaseOrdersPanel user={user} stockItems={stockItems} onRefreshAll={onRefreshAll} />
+      )}
+
+      {subTab === 'serials' && (
+        <SerialUnitsPanel user={user} stockItems={stockItems} onRefreshAll={onRefreshAll} />
+      )}
+
+      {subTab === 'rma' && (
+        <RmaClaimsPanel
+          user={user}
+          stockItems={stockItems}
+          clients={clients}
+          assets={assets}
+        />
       )}
 
       {/* Stock Movement Modal */}

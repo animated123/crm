@@ -781,6 +781,7 @@ export async function sendInvoiceReminderEmail(params: {
 
 export async function sendOverdueInvoiceRemindersBulk(params: {
   actorName: string;
+  minIntervalHours?: number;
 }): Promise<{
   sent_count: number;
   skipped_count: number;
@@ -788,7 +789,8 @@ export async function sendOverdueInvoiceRemindersBulk(params: {
   results: Array<{ invoice_number: string; status: 'sent' | 'skipped' | 'failed'; reason?: string }>;
 }> {
   const today = new Date().toISOString().slice(0, 10);
-  const cutoffIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const intervalHours = Math.max(1, Number(params.minIntervalHours || 24));
+  const cutoffIso = new Date(Date.now() - intervalHours * 60 * 60 * 1000).toISOString();
 
   const overdueInvoices = db
     .prepare(
@@ -841,7 +843,7 @@ export async function sendOverdueInvoiceRemindersBulk(params: {
       results.push({
         invoice_number: inv.invoice_number,
         status: 'skipped',
-        reason: 'Already reminded within 24h',
+        reason: `Already reminded within ${intervalHours}h`,
       });
       continue;
     }

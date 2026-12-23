@@ -10,12 +10,15 @@ import {
   RotateCcw,
   Send,
   Shield,
+  ShieldAlert,
   Sliders,
   Trash2,
+  Unlock,
   Upload,
   Users,
   X,
 } from 'lucide-react';
+import { AuditLogsView } from './AuditLogsView.tsx';
 import {
   apiFetch,
   formatDateOnly,
@@ -45,7 +48,7 @@ interface SettingsViewProps {
   onRefreshAll: () => Promise<void>;
 }
 
-type SettingsTab = 'general' | 'users' | 'firebase' | 'resend' | 'paystack' | 'templates';
+type SettingsTab = 'general' | 'users' | 'audit' | 'firebase' | 'resend' | 'paystack' | 'templates';
 
 function escapePreviewHtml(val: string): string {
   return val
@@ -366,6 +369,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   }
 
+  async function handleUnlockUser(u: UserAccount) {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/users/${u.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ unlock: true }),
+      });
+      await loadSettingsAndUsers();
+      setFeedback({ type: 'ok', text: `Unlocked account ${u.email} and cleared failed attempts.` });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to unlock account',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleTestGoogleSignIn() {
     setSaving(true);
     setFeedback(null);
@@ -388,26 +411,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   }
 
-  async function handleSendTestResend() {
+  async function handleSendTestSender(channel: 'helpdesk' | 'billing' | 'notifications') {
     setSaving(true);
     setFeedback(null);
     try {
-      const res = await apiFetch<{ item: NotificationLogRecord }>('/settings/test-resend', {
+      const res = await apiFetch<{
+        item: NotificationLogRecord;
+        channel: string;
+        from_address: string;
+      }>('/settings/test-sender', {
         method: 'POST',
-        body: JSON.stringify({ recipient_email: testEmailRecipient.trim() }),
+        body: JSON.stringify({
+          channel,
+          recipient_email: testEmailRecipient.trim(),
+        }),
       });
       await onRefreshAll();
       setFeedback({
         type: res.item.delivery_status === 'Failed' ? 'err' : 'ok',
         text:
           res.item.delivery_status === 'Failed'
-            ? `Resend test failed: ${res.item.error_message || 'Check RESEND_API_KEY and verified sender domain'}`
-            : `Test email (${res.item.delivery_status}) dispatched via ${res.item.provider} to ${res.item.recipient_email}.`,
+            ? `${channel} test failed (${res.from_address}): ${res.item.error_message || 'Check RESEND_API_KEY and verified sender domain'}`
+            : `Test (${res.item.delivery_status}) sent from ${res.from_address} to ${res.item.recipient_email}.`,
       });
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Resend test email failed',
+        text: err instanceof Error ? err.message : `${channel} test email failed`,
       });
     } finally {
       setSaving(false);
@@ -646,6 +676,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             [
               { key: 'general', label: 'App Settings', icon: Sliders },
               { key: 'users', label: `System Users (${users.length})`, icon: Users },
+              { key: 'audit', label: 'Audit Log', icon: ShieldAlert },
               { key: 'firebase', label: 'Firebase & Google Login', icon: Shield },
               { key: 'resend', label: 'Resend Inbound Email', icon: Mail },
               { key: 'paystack', label: 'Paystack Payments', icon: CreditCard },
@@ -1170,16 +1201,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           : u.specialty || '—'}
                       </td>
                       <td className="px-4 py-3 align-top">
-                        <span
-                          className={`font-medium ${
-                            u.active === 1 ? 'text-emerald-700' : 'text-red-600'
-                          }`}
-                        >
-                          {u.active === 1 ? 'Active' : 'Deactivated'}
-                        </span>
+                        <div className="flex flex-col items-start gap-1">
+                          <span
+                            className={`font-medium ${
+                              u.active === 1 ? 'text-emerald-700' : 'text-red-600'
+                            }`}
+                          >
+                            {u.active === 1 ? 'Active' : 'Deactivated'}
+                          </span>
+                          {u.locked_until && Date.parse(u.locked_until) > Date.now() && (
+                            <span className="inline-flex items-center rounded bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-700">
+                              Locked
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-5 py-3 text-right align-top">
                         <div className="inline-flex items-center gap-2">
+                          {u.locked_until && Date.parse(u.locked_until) > Date.now() && (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => void handleUnlockUser(u)}
+                              className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <Unlock className="h-3 w-3" />
+                              Unlock
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => openEditUserModal(u)}
@@ -1581,16 +1630,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   value={testEmailRecipient}
                   onChange={(e) => setTestEmailRecipient(e.target.value)}
                   placeholder="test@example.com"
-                  className="w-52 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                  className="w-48 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={() => void handleSendTestResend()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                  onClick={() => void handleSendTestSender('helpdesk')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
                 >
                   <Send className="h-3.5 w-3.5" />
-                  Send Resend Test Email
+                  Test Helpdesk
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSendTestSender('billing')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Test Billing
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSendTestSender('notifications')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Test Notifications
                 </button>
               </div>
 
@@ -1931,6 +1998,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* TAB: IMMUTABLE SYSTEM AUDIT LOG */}
+      {subTab === 'audit' && <AuditLogsView />}
 
       {/* CREATE / EDIT SYSTEM USER MODAL */}
       {createUserOpen && (
