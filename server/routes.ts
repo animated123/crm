@@ -21,6 +21,8 @@ import { broadcastEvent } from './realtime.ts';
 import {
   checkSlaCutoffsAndNotify,
   dispatchTicketNotification,
+  getNotificationsFromAddress,
+  getSupportFromAddress,
 } from './services/emailService.ts';
 import {
   EMAIL_TEMPLATE_KEYS,
@@ -68,6 +70,7 @@ import {
   verifyInboundWebhookSecret,
 } from './services/inboundEmailService.ts';
 import {
+  buildClientStatementHtml,
   buildCommercialDocumentHtml,
   buildExpenseReportHtml,
   generatePdfBufferFromHtml,
@@ -75,7 +78,11 @@ import {
   type PdfClientDetails,
 } from './services/pdfService.ts';
 import {
+  buildClientStatementData,
+  emailClientStatement,
   emailCommercialDocument,
+  sendInvoiceReminderEmail,
+  sendOverdueInvoiceRemindersBulk,
   sendPaymentReceiptEmail,
 } from './services/billingEmailService.ts';
 import {
@@ -1316,7 +1323,15 @@ export function createApiRouter(): Router {
         subject: rendered.subject,
         bodyText: rendered.text,
         html: rendered.html,
-        replyTo: key === 'campaign' ? settings.helpdesk_email : replyToAddr,
+        ...(key === 'campaign'
+          ? {
+              fromAddress: getNotificationsFromAddress(),
+              replyTo: getNotificationsFromAddress(),
+            }
+          : {
+              fromAddress: getSupportFromAddress(),
+              replyTo: replyToAddr,
+            }),
       });
       res.json({ item: result });
     },
@@ -1540,6 +1555,7 @@ export function createApiRouter(): Router {
         support_email: settings.helpdesk_email,
       });
 
+      const notifFrom = getNotificationsFromAddress();
       const dispatchRes = await dispatchTicketNotification({
         ticketId: null,
         ticketCode: null,
@@ -1550,7 +1566,8 @@ export function createApiRouter(): Router {
         subject: rendered.subject,
         bodyText: rendered.text,
         html: rendered.html,
-        replyTo: settings.helpdesk_email,
+        fromAddress: notifFrom,
+        replyTo: notifFrom,
       });
 
       const failed = dispatchRes.delivery_status === 'Failed';
@@ -3616,6 +3633,145 @@ export function createApiRouter(): Router {
       });
     }
   });
+
+  // ── Invoice Reminders & Client Statements ─────────────────────────────────
+  router.post(
+    '/invoices/send-overdue-reminders',
+    requireRoles('Admin', 'Dispatcher'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const result = await sendOverdueInvoiceRemindersBulk({
+          actorName: req.user!.name,
+        });
+        res.json(result);
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Unable to send overdue reminders.',
+        });
+      }
+    },
+  );
+
+  router.post(
+    '/invoices/:id/remind',
+    requireRoles('Admin', 'Dispatcher'),
+    async (req: AuthenticatedRequest, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid invoice ID.' });
+        return;
+      }
+      try {
+        const result = await sendInvoiceReminderEmail({
+          invoiceId: id,
+          recipientEmail: req.body?.recipient_email
+            ? String(req.body.recipient_email)
+            : undefined,
+          cc: req.body?.cc ?? null,
+          message: req.body?.message ? String(req.body.message) : undefined,
+          actorName: req.user!.name,
+        });
+        res.json(result);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to send payment reminder.',
+        });
+      }
+    },
+  );
+
+  router.get('/clients/:id/statement', (req: AuthenticatedRequest, res) => {
+    const clientId = Number(req.params.id);
+    if (!Number.isInteger(clientId) || clientId <= 0) {
+      res.status(400).json({ error: 'Invalid client ID.' });
+      return;
+    }
+    const user = req.user!;
+    if (user.role === 'Client' && user.client_id !== clientId) {
+      res.status(403).json({ error: 'You do not have permission to view this statement.' });
+      return;
+    }
+    if (user.role === 'Technician') {
+      res.status(403).json({ error: 'Client statements are restricted to Billing staff and clients.' });
+      return;
+    }
+    try {
+      const statement = buildClientStatementData(clientId, {
+        start_date: req.query.start_date ? String(req.query.start_date) : null,
+        end_date: req.query.end_date ? String(req.query.end_date) : null,
+      });
+      res.json(statement);
+    } catch (err) {
+      res.status(404).json({
+        error: err instanceof Error ? err.message : 'Unable to generate client statement.',
+      });
+    }
+  });
+
+  router.get('/clients/:id/statement/pdf', async (req: AuthenticatedRequest, res) => {
+    const clientId = Number(req.params.id);
+    if (!Number.isInteger(clientId) || clientId <= 0) {
+      res.status(400).json({ error: 'Invalid client ID.' });
+      return;
+    }
+    const user = req.user!;
+    if (user.role === 'Client' && user.client_id !== clientId) {
+      res.status(403).json({ error: 'You do not have permission to download this statement.' });
+      return;
+    }
+    if (user.role === 'Technician') {
+      res.status(403).json({ error: 'Client statements are restricted to Billing staff and clients.' });
+      return;
+    }
+    try {
+      const statement = buildClientStatementData(clientId, {
+        start_date: req.query.start_date ? String(req.query.start_date) : null,
+        end_date: req.query.end_date ? String(req.query.end_date) : null,
+      });
+      const settings = getAppSettings();
+      const html = buildClientStatementHtml(statement, settings);
+      const pdfBuffer = await generatePdfBufferFromHtml(html);
+      const safeCode = statement.client.client_code.replace(/[^a-zA-Z0-9._-]/g, '_');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="Statement-${safeCode}.pdf"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(pdfBuffer);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to generate statement PDF.',
+      });
+    }
+  });
+
+  router.post(
+    '/clients/:id/statement/email',
+    requireRoles('Admin', 'Dispatcher'),
+    async (req: AuthenticatedRequest, res) => {
+      const clientId = Number(req.params.id);
+      if (!Number.isInteger(clientId) || clientId <= 0) {
+        res.status(400).json({ error: 'Invalid client ID.' });
+        return;
+      }
+      try {
+        const result = await emailClientStatement({
+          clientId,
+          recipientEmail: req.body?.recipient_email
+            ? String(req.body.recipient_email)
+            : undefined,
+          cc: req.body?.cc ?? null,
+          message: req.body?.message ? String(req.body.message) : undefined,
+          start_date: req.body?.start_date ? String(req.body.start_date) : null,
+          end_date: req.body?.end_date ? String(req.body.end_date) : null,
+          actorName: req.user!.name,
+        });
+        res.json(result);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to email client statement.',
+        });
+      }
+    },
+  );
 
   // ── Payments ───────────────────────────────────────────────────────────────
   router.get('/payments', (req: AuthenticatedRequest, res) => {

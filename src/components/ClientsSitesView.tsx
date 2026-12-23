@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Building2,
+  FileText,
   HardDrive,
   MapPin,
   Maximize2,
@@ -12,9 +13,11 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, formatCurrency, formatDateOnly } from '../lib/api.ts';
+import { ClientStatementModal } from './ClientStatementModal.tsx';
 import type {
   AmcContractRecord,
   AssetRecord,
+  BillingProfile,
   ClientRecord,
   InvoiceRecord,
   QuoteRecord,
@@ -26,6 +29,10 @@ import type {
 interface ClientsSitesViewProps {
   user: UserAccount;
   clients: ClientRecord[];
+  selectedClientIdExternal?: number | null;
+  billingProfile?: BillingProfile;
+  companyName?: string;
+  apdfConfigured?: boolean;
   onRefreshAll: () => Promise<void>;
   onOpenTicket: (ticketId: number) => void;
 }
@@ -33,12 +40,17 @@ interface ClientsSitesViewProps {
 export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
   user,
   clients,
+  selectedClientIdExternal = null,
+  billingProfile,
+  companyName,
+  apdfConfigured = false,
   onRefreshAll,
   onOpenTicket,
 }) => {
   const [selectedClientId, setSelectedClientId] = useState<number | null>(
-    clients[0]?.id ?? null,
+    selectedClientIdExternal ?? clients[0]?.id ?? null,
   );
+  const [statementOpen, setStatementOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [profile, setProfile] = useState<{
     client: ClientRecord;
@@ -109,6 +121,12 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
       setSelectedClientId(clients[0].id);
     }
   }, [clients, selectedClientId]);
+
+  useEffect(() => {
+    if (selectedClientIdExternal && clients.some((c) => c.id === selectedClientIdExternal)) {
+      setSelectedClientId(selectedClientIdExternal);
+    }
+  }, [selectedClientIdExternal, clients]);
 
   useEffect(() => {
     if (selectedClientId) {
@@ -385,7 +403,17 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    {user.role !== 'Technician' && (
+                      <button
+                        type="button"
+                        onClick={() => setStatementOpen(true)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-blue-300 bg-blue-50 px-2.5 py-1.5 text-[11px] font-medium text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+                      >
+                        <FileText className="h-3 w-3" />
+                        Statement
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setFullPageMode((v) => !v)}
@@ -1032,6 +1060,17 @@ export const ClientsSitesView: React.FC<ClientsSitesViewProps> = ({
           </div>
         </div>
       )}
+
+      <ClientStatementModal
+        open={statementOpen}
+        clientId={profile?.client.id ?? null}
+        clientName={profile?.client.name}
+        canEmail={canEdit}
+        apdfConfigured={apdfConfigured}
+        billingProfile={billingProfile}
+        companyName={companyName}
+        onClose={() => setStatementOpen(false)}
+      />
     </div>
   );
 };

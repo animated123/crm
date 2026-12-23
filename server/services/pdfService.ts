@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import type {
   AppSettingsRecord,
+  ClientStatementData,
   CommercialLineItem,
   ExpenseManagerOverview,
   InvoiceRecord,
@@ -854,6 +855,222 @@ export function buildExpenseReportHtml(
     </thead>
     <tbody>${expenseRowsHtml}</tbody>
   </table>
+</body>
+</html>`;
+}
+
+export function buildClientStatementHtml(
+  statement: ClientStatementData,
+  settings: AppSettingsRecord,
+): string {
+  const currency = settings.default_currency || 'KES';
+  const issuerName =
+    settings.company_legal_name?.trim() ||
+    (settings.company_name === 'Codexict CRM'
+      ? 'Codexict Solutions Ltd'
+      : settings.company_name);
+  const addr1 = settings.company_address_line1?.trim() || '';
+  const addr2 = settings.company_address_line2?.trim() || '';
+  const companyVat = settings.company_vat_number?.trim() || '';
+  const companyEmail = settings.company_email?.trim() || '';
+  const companyPhone = settings.company_phone?.trim() || '';
+  const bankAccountName = settings.bank_account_name?.trim() || '';
+  const bankAccountNumber = settings.bank_account_number?.trim() || '';
+  const bankSwiftCode = settings.bank_swift_code?.trim() || '';
+  const bankName = settings.bank_name?.trim() || '';
+  const bankBranch = settings.bank_branch?.trim() || '';
+  const hasBankDetails = Boolean(
+    bankAccountName || bankAccountNumber || bankSwiftCode || bankName || bankBranch,
+  );
+  const logoDataUri = getEmbeddedLogoDataUri(settings);
+  const periodLabel =
+    statement.range.start_date && statement.range.end_date
+      ? `${statement.range.start_date} to ${statement.range.end_date}`
+      : statement.range.start_date
+        ? `From ${statement.range.start_date}`
+        : statement.range.end_date
+          ? `Up to ${statement.range.end_date}`
+          : 'All Activity';
+
+  const openingRowHtml = statement.range.start_date
+    ? `<tr style="background:#f8fafc;">
+        <td>${escapeHtml(statement.range.start_date)}</td>
+        <td>—</td>
+        <td><strong>Opening Balance</strong></td>
+        <td class="num">—</td>
+        <td class="num">—</td>
+        <td class="num"><strong>${escapeHtml(formatCurrencyForPdf(statement.opening_balance, currency))}</strong></td>
+      </tr>`
+    : '';
+
+  const rowsHtml =
+    statement.lines.length === 0
+      ? `<tr><td colspan="6" style="text-align:center;color:#64748b;padding:16px;">No invoices or payments recorded for this period.</td></tr>`
+      : statement.lines
+          .map(
+            (line) => `
+          <tr>
+            <td>${escapeHtml(formatReadableDateOnly(line.date))}</td>
+            <td class="mono"><strong>${escapeHtml(line.reference)}</strong></td>
+            <td>
+              <div>${escapeHtml(line.description)}</div>
+              <div class="sub">${
+                line.type === 'invoice'
+                  ? `Invoice${line.due_date ? ` · Due ${escapeHtml(formatReadableDateOnly(line.due_date))}` : ''}${line.status ? ` · ${escapeHtml(line.status)}` : ''}`
+                  : 'Payment Received'
+              }</div>
+            </td>
+            <td class="num">${line.debit > 0 ? escapeHtml(formatCurrencyForPdf(line.debit, currency)) : '—'}</td>
+            <td class="num pos">${line.credit > 0 ? escapeHtml(formatCurrencyForPdf(line.credit, currency)) : '—'}</td>
+            <td class="num"><strong>${escapeHtml(formatCurrencyForPdf(line.running_balance, currency))}</strong></td>
+          </tr>`,
+          )
+          .join('');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Statement of Account - ${escapeHtml(statement.client.name)}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 8px 6px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 10.5px;
+      color: #1e293b;
+      line-height: 1.45;
+    }
+    .hdr { display: table; width: 100%; margin-bottom: 16px; border-bottom: 2px solid #0f172a; padding-bottom: 12px; }
+    .hdr-l { display: table-cell; vertical-align: top; width: 62%; }
+    .hdr-r { display: table-cell; vertical-align: top; width: 38%; text-align: right; }
+    h1 { margin: 0 0 4px 0; font-size: 24px; font-weight: 500; color: #0f172a; letter-spacing: -0.02em; }
+    .meta { color: #64748b; font-size: 10px; }
+    .logo-img { height: 48px; width: auto; max-width: 190px; object-fit: contain; }
+    .cards { display: table; width: 100%; table-layout: fixed; border-spacing: 12px 0; margin: 0 -12px 16px -12px; }
+    .card { display: table-cell; width: 50%; vertical-align: top; background: #E2E4E7; border-radius: 6px; padding: 12px 14px; color: #334155; }
+    .card-h { font-size: 12px; color: #475569; margin-bottom: 4px; }
+    .card-b { font-weight: 700; color: #0f172a; }
+    .kpis { display: table; width: 100%; table-layout: fixed; border-spacing: 8px 0; margin: 0 -8px 16px -8px; }
+    .kpi { display: table-cell; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 9px 11px; vertical-align: top; }
+    .kpi-l { font-size: 9px; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; margin-bottom: 3px; }
+    .kpi-v { font-size: 13px; font-weight: 700; color: #0f172a; font-variant-numeric: tabular-nums; }
+    .kpi-v.due { color: ${statement.totals.balance_due > 0.01 ? '#b91c1c' : '#047857'}; }
+    .kpi-v.paid { color: #047857; }
+    table { width: 100%; border-collapse: collapse; font-size: 10px; }
+    thead tr { background: #2D3540; color: #ffffff; }
+    th { text-align: left; padding: 8px 8px; font-weight: 600; }
+    td { padding: 8px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+    tbody tr:nth-child(even) { background: #f8fafc; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 9.5px; }
+    .sub { font-size: 8.5px; color: #64748b; margin-top: 2px; }
+    .pos { color: #047857; }
+    .closing { display: table; width: 100%; margin-top: 16px; }
+    .closing-l { display: table-cell; width: 58%; vertical-align: top; padding-right: 16px; }
+    .closing-r { display: table-cell; width: 42%; vertical-align: top; }
+    .bank { background: #E2E4E7; border-radius: 6px; padding: 12px 14px; font-size: 10px; }
+    .bank-t { font-size: 12px; color: #334155; margin-bottom: 6px; }
+    .bank-row { margin-bottom: 2px; }
+    .bal-box { border-top: 2px solid #0f172a; border-bottom: 2px solid #0f172a; padding: 10px 0; display: table; width: 100%; font-size: 13.5px; font-weight: 700; color: #0f172a; }
+    .bal-box span { display: table-cell; }
+    .bal-box span.num { text-align: right; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div class="hdr-l">
+      <h1>Statement of Account</h1>
+      <div class="meta">Period: <strong>${escapeHtml(periodLabel)}</strong> &middot; Generated ${escapeHtml(formatReadableDateOnly(statement.generated_at))}</div>
+      <div class="meta">Account Code: <strong>${escapeHtml(statement.client.client_code)}</strong> &middot; Terms: ${escapeHtml(statement.client.payment_terms)}</div>
+    </div>
+    <div class="hdr-r">
+      ${logoDataUri ? `<img src="${logoDataUri}" alt="${escapeHtml(issuerName)}" class="logo-img" />` : ''}
+    </div>
+  </div>
+
+  <div class="cards">
+    <div class="card">
+      <div class="card-h">From</div>
+      <div class="card-b">${escapeHtml(issuerName)}</div>
+      ${addr1 ? `<div>${escapeHtml(addr1)}</div>` : ''}
+      ${addr2 ? `<div>${escapeHtml(addr2)}</div>` : ''}
+      ${companyVat ? `<div><strong>VAT:</strong> ${escapeHtml(companyVat)}</div>` : ''}
+      ${companyEmail ? `<div><strong>Email:</strong> ${escapeHtml(companyEmail)}</div>` : ''}
+      ${companyPhone ? `<div><strong>Phone:</strong> ${escapeHtml(companyPhone)}</div>` : ''}
+    </div>
+    <div class="card">
+      <div class="card-h">Statement To</div>
+      <div class="card-b">${escapeHtml(statement.client.name)}</div>
+      ${statement.client.billing_address ? `<div>${escapeHtml(statement.client.billing_address)}</div>` : ''}
+      ${statement.client.tax_id ? `<div><strong>VAT / PIN:</strong> ${escapeHtml(statement.client.tax_id)}</div>` : ''}
+      ${statement.client.email ? `<div><strong>Email:</strong> ${escapeHtml(statement.client.email)}</div>` : ''}
+      ${statement.client.phone && statement.client.phone !== 'N/A' ? `<div><strong>Phone:</strong> ${escapeHtml(statement.client.phone)}</div>` : ''}
+    </div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi">
+      <div class="kpi-l">Total Invoiced</div>
+      <div class="kpi-v">${escapeHtml(formatCurrencyForPdf(statement.totals.total_invoiced, currency))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-l">Total Paid</div>
+      <div class="kpi-v paid">${escapeHtml(formatCurrencyForPdf(statement.totals.total_paid, currency))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-l">Overdue (${escapeHtml(statement.totals.overdue_invoice_count)})</div>
+      <div class="kpi-v">${escapeHtml(formatCurrencyForPdf(statement.totals.overdue_amount, currency))}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-l">Balance Due</div>
+      <div class="kpi-v due">${escapeHtml(formatCurrencyForPdf(statement.totals.balance_due, currency))}</div>
+    </div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th style="width:82px;">Date</th>
+        <th style="width:110px;">Reference</th>
+        <th>Description</th>
+        <th class="num" style="width:94px;">Invoiced</th>
+        <th class="num" style="width:94px;">Paid</th>
+        <th class="num" style="width:102px;">Balance</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${openingRowHtml}
+      ${rowsHtml}
+    </tbody>
+  </table>
+
+  <div class="closing">
+    <div class="closing-l">
+      ${
+        hasBankDetails
+          ? `<div class="bank">
+          <div class="bank-t">Payment / Bank Details</div>
+          ${bankAccountName ? `<div class="bank-row"><strong>Account Name:</strong> ${escapeHtml(bankAccountName)}</div>` : ''}
+          ${bankAccountNumber ? `<div class="bank-row"><strong>Account Number:</strong> <span class="mono">${escapeHtml(bankAccountNumber)}</span></div>` : ''}
+          ${bankSwiftCode ? `<div class="bank-row"><strong>SWIFT Code:</strong> <span class="mono">${escapeHtml(bankSwiftCode)}</span></div>` : ''}
+          ${bankName ? `<div class="bank-row"><strong>Bank:</strong> ${escapeHtml(bankName)}</div>` : ''}
+          ${bankBranch ? `<div class="bank-row"><strong>Branch:</strong> ${escapeHtml(bankBranch)}</div>` : ''}
+        </div>`
+          : ''
+      }
+    </div>
+    <div class="closing-r">
+      <div class="bal-box">
+        <span>Closing Balance Due</span>
+        <span class="num">${escapeHtml(formatCurrencyForPdf(statement.totals.balance_due, currency))}</span>
+      </div>
+      <div style="font-size:9.5px;color:#64748b;margin-top:6px;">
+        ${statement.totals.unpaid_invoice_count} unpaid invoice${statement.totals.unpaid_invoice_count === 1 ? '' : 's'} &middot; All amounts in ${escapeHtml(currency)}
+      </div>
+    </div>
+  </div>
 </body>
 </html>`;
 }

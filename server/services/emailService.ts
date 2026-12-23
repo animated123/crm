@@ -17,6 +17,33 @@ export function getSupportFromAddress(): string {
   );
 }
 
+function formatFromHeader(raw: string, fallbackDisplayName: string): string {
+  const cleaned = String(raw || '').trim().replace(/[\r\n]/g, '');
+  if (!cleaned) return '';
+  if (cleaned.includes('<') && cleaned.includes('>')) {
+    return cleaned;
+  }
+  return `${fallbackDisplayName} <${cleaned}>`;
+}
+
+export function getBillingFromAddress(): string {
+  const settings = getAppSettings();
+  const raw =
+    settings.billing_from_email?.trim() ||
+    process.env.BILLING_FROM_EMAIL?.trim() ||
+    'billing@clients.codexict.co.ke';
+  return formatFromHeader(raw, 'Codexict Billing');
+}
+
+export function getNotificationsFromAddress(): string {
+  const settings = getAppSettings();
+  const raw =
+    settings.notifications_from_email?.trim() ||
+    process.env.NOTIFICATIONS_FROM_EMAIL?.trim() ||
+    'notifications@clients.codexict.co.ke';
+  return formatFromHeader(raw, 'Codexict Notifications');
+}
+
 export function getReceivingDomain(): string {
   const settings = getAppSettings();
   if (settings.resend_receiving_domain?.trim()) {
@@ -50,6 +77,7 @@ export interface EmailDispatchInput {
   bodyText: string;
   html?: string;
   attachments?: EmailAttachment[];
+  fromAddress?: string;
   replyTo?: string;
   messageId?: string;
   inReplyTo?: string;
@@ -74,7 +102,14 @@ export async function dispatchTicketNotification(
   const smtpPort = Number(process.env.SMTP_PORT || 587);
   const smtpUser = process.env.SMTP_USER?.trim();
   const smtpPass = process.env.SMTP_PASS?.trim();
-  const fromAddress = getSupportFromAddress();
+  const isHelpdeskEvent =
+    input.eventType.startsWith('TICKET_') ||
+    input.eventType === 'RESEND_SETTINGS_TEST' ||
+    (input.eventType.startsWith('TEMPLATE_TEST_') &&
+      input.eventType !== 'TEMPLATE_TEST_CAMPAIGN');
+  const fromAddress =
+    input.fromAddress?.trim() ||
+    (isHelpdeskEvent ? getSupportFromAddress() : getNotificationsFromAddress());
   const receivingDomain = getReceivingDomain();
   const resendKey = process.env.RESEND_API_KEY?.trim();
 
@@ -87,8 +122,11 @@ export async function dispatchTicketNotification(
     resolvedTicketCode = tRow?.ticket_code || tRow?.ticket_number || '';
   }
 
-  const effectiveReplyTo =
+  const rawReplyTo =
     input.replyTo || (resolvedTicketCode ? buildTicketReplyTo(resolvedTicketCode) : undefined);
+  const effectiveReplyTo = rawReplyTo
+    ? rawReplyTo.match(/<\s*([^<>\s]+)\s*>/)?.[1] || rawReplyTo.trim()
+    : undefined;
 
   const effectiveMessageId =
     input.messageId?.trim() ||
@@ -188,6 +226,7 @@ export async function dispatchTicketNotification(
     ).run(effectiveMessageId, resolvedTicketCode || null, input.ticketId);
   }
 
+  const fromLogLabel = fromAddress ? ` · ${fromAddress}` : '';
   const preview = input.bodyText.slice(0, 280);
   const res = db
     .prepare(
@@ -201,7 +240,7 @@ export async function dispatchTicketNotification(
       input.eventType,
       input.subject,
       preview,
-      provider,
+      `${provider}${fromLogLabel}`,
       deliveryStatus,
       errorMessage,
       now,

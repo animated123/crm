@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import PaystackPop from '@paystack/inline-js';
 import {
+  BellRing,
   Check,
   CheckCircle2,
   CreditCard,
@@ -27,6 +28,7 @@ import {
   formatTimestamp,
   getWorkspaceCurrency,
 } from '../lib/api.ts';
+import { ClientStatementModal } from './ClientStatementModal.tsx';
 
 function integerToWords(n: number): string {
   const ones = [
@@ -198,6 +200,9 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   const [emailMessage, setEmailMessage] = useState('');
   const [emailSending, setEmailSending] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
+  const [remindingInvoiceId, setRemindingInvoiceId] = useState<number | null>(null);
+  const [sendingBulkReminders, setSendingBulkReminders] = useState(false);
+  const [statementClient, setStatementClient] = useState<{ id: number; name: string } | null>(null);
 
   const resolvedBilling: BillingProfile = {
     company_legal_name:
@@ -984,6 +989,55 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
     }
   }
 
+  async function handleSendSingleReminder(inv: InvoiceRecord) {
+    setRemindingInvoiceId(inv.id);
+    setError(null);
+    setLocalSuccess(null);
+    try {
+      const res = await apiFetch<{
+        pdf_attached: boolean;
+        recipient_email: string;
+        warning?: string;
+      }>(`/invoices/${inv.id}/remind`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setLocalSuccess(
+        res.warning
+          ? `Reminder sent to ${res.recipient_email} for ${inv.invoice_number}. ${res.warning}`
+          : `Payment reminder sent to ${res.recipient_email} for ${inv.invoice_number}${res.pdf_attached ? ' with PDF attached' : ''}.`,
+      );
+      await onRefreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send payment reminder.');
+    } finally {
+      setRemindingInvoiceId(null);
+    }
+  }
+
+  async function handleSendOverdueRemindersBulk() {
+    setSendingBulkReminders(true);
+    setError(null);
+    setLocalSuccess(null);
+    try {
+      const res = await apiFetch<{
+        sent_count: number;
+        skipped_count: number;
+        failed_count: number;
+      }>('/invoices/send-overdue-reminders', {
+        method: 'POST',
+      });
+      setLocalSuccess(
+        `Overdue reminders finished: ${res.sent_count} sent, ${res.skipped_count} skipped${res.failed_count > 0 ? `, ${res.failed_count} failed` : ''}.`,
+      );
+      await onRefreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send overdue reminders.');
+    } finally {
+      setSendingBulkReminders(false);
+    }
+  }
+
   const builderSites = sites.filter((s) => String(s.client_id) === docClientId);
   const builderSubtotal = docItems.reduce((s, it) => s + it.quantity * it.unit_price, 0);
   const builderTaxable = Math.max(0, builderSubtotal - Number(docDiscount || 0));
@@ -1038,6 +1092,21 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
 
         {canManage && (
           <div className="flex flex-wrap items-center gap-2.5">
+            {invoices.some((inv) => inv.balance_due > 0.01 && inv.status === 'Overdue') && (
+              <button
+                type="button"
+                disabled={sendingBulkReminders}
+                onClick={() => void handleSendOverdueRemindersBulk()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+              >
+                {sendingBulkReminders ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <BellRing className="h-3.5 w-3.5" />
+                )}
+                {sendingBulkReminders ? 'Sending...' : 'Remind Overdue'}
+              </button>
+            )}
             <button
               type="button"
               onClick={openDirectSaleModal}
@@ -1208,6 +1277,36 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                           Email
                         </button>
                       )}
+                      {inv.balance_due > 0.01 && canManage && (
+                        <button
+                          type="button"
+                          disabled={remindingInvoiceId === inv.id}
+                          onClick={() => void handleSendSingleReminder(inv)}
+                          title="Send payment reminder email"
+                          className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {remindingInvoiceId === inv.id ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <BellRing className="h-3 w-3" />
+                          )}
+                          {remindingInvoiceId === inv.id ? 'Sending...' : 'Remind'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setStatementClient({
+                            id: inv.client_id,
+                            name: inv.client_name || 'Client',
+                          })
+                        }
+                        title="View client statement"
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <FileText className="h-3 w-3" />
+                        Statement
+                      </button>
                       {inv.balance_due > 0 && canManage && (
                         <>
                           <button
@@ -3818,6 +3917,18 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
           </div>
         </div>
       )}
+
+      <ClientStatementModal
+        open={Boolean(statementClient)}
+        clientId={statementClient?.id ?? null}
+        clientName={statementClient?.name}
+        canEmail={canManage}
+        apdfConfigured={apdfConfigured}
+        billingProfile={resolvedBilling}
+        companyName={companyName}
+        onClose={() => setStatementClient(null)}
+        onSuccess={(msg) => setLocalSuccess(msg)}
+      />
     </div>
   );
 };

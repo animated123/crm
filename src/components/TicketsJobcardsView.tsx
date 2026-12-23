@@ -294,6 +294,21 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
     await loadTicketDetail(detailData.ticket.id);
   }
 
+  async function handleSetAllChecklist(done: boolean) {
+    if (!detailData?.jobcard || isClient) return;
+    setSaving(true);
+    try {
+      const updatedChecklist = detailData.jobcard.checklist.map((c) => ({ ...c, done }));
+      await apiFetch(`/jobcards/${detailData.jobcard.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ checklist: updatedChecklist }),
+      });
+      await loadTicketDetail(detailData.ticket.id);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleAddPart(e: React.FormEvent) {
     e.preventDefault();
     if (!detailData?.jobcard || !partStockId) return;
@@ -866,42 +881,77 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                 )}
 
                 {/* Jobcard Execution Details */}
-                {detailData.jobcard && (
-                  <div className="space-y-5 p-5">
-                    <div className="flex items-center justify-between">
-                      <h4 className="font-display text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        Jobcard Checklist &amp; Field Execution ({detailData.jobcard.jobcard_number})
-                      </h4>
-                      <span className="font-mono text-xs text-slate-600 tabular-nums">
-                        {detailData.jobcard.hours_logged}h logged
-                      </span>
+                {detailData.jobcard && (() => {
+                  const totalChecks = detailData.jobcard.checklist.length;
+                  const doneChecks = detailData.jobcard.checklist.filter((c) => c.done).length;
+                  const pctChecks = totalChecks > 0 ? Math.round((doneChecks / totalChecks) * 100) : 0;
+                  const allDone = totalChecks > 0 && doneChecks === totalChecks;
+                  return (
+                  <div className="space-y-5 p-4 sm:p-5">
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="font-display text-xs font-semibold uppercase tracking-wide text-slate-500">
+                          Jobcard Checklist ({detailData.jobcard.jobcard_number})
+                        </h4>
+                        <div className="flex items-center gap-3">
+                          <span className="font-mono text-xs text-slate-600 tabular-nums">
+                            {doneChecks}/{totalChecks} done · {detailData.jobcard.hours_logged}h
+                          </span>
+                          {!isClient && totalChecks > 0 && (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => void handleSetAllChecklist(!allDone)}
+                              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                            >
+                              {allDone ? 'Reset All' : 'Check All'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                        <div
+                          className={`h-full transition-all duration-200 ${
+                            allDone ? 'bg-emerald-600' : 'bg-blue-600'
+                          }`}
+                          style={{ width: `${pctChecks}%` }}
+                        />
+                      </div>
                     </div>
 
-                    {/* Interactive Checklist */}
-                    <div className="space-y-1.5">
+                    {/* Interactive Checklist — 44px touch targets for mobile field use */}
+                    <div className="space-y-2">
                       {detailData.jobcard.checklist.map((item) => (
                         <button
                           key={item.id}
                           type="button"
                           disabled={isClient}
                           onClick={() => void handleToggleChecklist(item.id)}
-                          className="flex w-full items-center gap-2.5 rounded-lg border border-slate-200 px-3 py-2 text-left text-xs transition-colors hover:bg-slate-50 disabled:cursor-default"
+                          className={`flex min-h-[44px] w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left text-xs transition-colors active:scale-[0.99] disabled:cursor-default ${
+                            item.done
+                              ? 'border-emerald-200 bg-emerald-50/50 hover:bg-emerald-50'
+                              : 'border-slate-200 bg-white hover:bg-slate-50'
+                          }`}
                         >
                           {item.done ? (
-                            <CheckSquare className="h-4 w-4 shrink-0 text-emerald-600" />
+                            <CheckSquare className="h-5 w-5 shrink-0 text-emerald-600" />
                           ) : (
-                            <Square className="h-4 w-4 shrink-0 text-slate-400" />
+                            <Square className="h-5 w-5 shrink-0 text-slate-400" />
                           )}
-                          <span className={item.done ? 'text-slate-500 line-through' : 'text-slate-800'}>
+                          <span
+                            className={`leading-snug ${
+                              item.done ? 'text-slate-500 line-through' : 'font-medium text-slate-800'
+                            }`}
+                          >
                             {item.label}
                           </span>
                         </button>
                       ))}
                     </div>
 
-                    {/* Diagnosis, Work Summary & Sign-off */}
+                    {/* Diagnosis, Work Summary & Quick Sign-off */}
                     {!isClient ? (
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                         <div>
                           <label className="mb-1 block text-xs font-medium text-slate-600">
                             Diagnosis
@@ -932,10 +982,10 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                             type="text"
                             value={techNotes}
                             onChange={(e) => setTechNotes(e.target.value)}
-                            className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                            className="min-h-[40px] w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                           />
                         </div>
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-2 gap-2.5">
                           <div>
                             <label className="mb-1 block text-xs font-medium text-slate-600">
                               Hours Logged
@@ -946,7 +996,7 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                               min="0"
                               value={hoursLogged}
                               onChange={(e) => setHoursLogged(e.target.value)}
-                              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                              className="min-h-[40px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                             />
                           </div>
                           <div>
@@ -958,30 +1008,41 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                               value={signoffName}
                               onChange={(e) => setSignoffName(e.target.value)}
                               placeholder="Authorized contact"
-                              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                              className="min-h-[40px] w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                             />
                           </div>
                         </div>
-                        <div className="flex flex-wrap items-center justify-end gap-2 sm:col-span-2">
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => void handleJobcardSave()}
-                            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
-                          >
-                            Save Jobcard Notes
-                          </button>
-                          {detailData.jobcard.status !== 'Completed' && (
+
+                        {/* Sticky-friendly Mobile Sign-Off Action Bar */}
+                        <div className="flex flex-col-reverse gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:col-span-2 sm:flex-row sm:items-center sm:justify-between">
+                          <div className="text-[11px] text-slate-600">
+                            {detailData.jobcard.client_signoff_name
+                              ? `Signed off by ${detailData.jobcard.client_signoff_name}`
+                              : signoffName.trim()
+                                ? `Ready to sign off as ${signoffName.trim()}`
+                                : 'Enter client contact name above to record sign-off'}
+                          </div>
+                          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                             <button
                               type="button"
                               disabled={saving}
-                              onClick={() => void handleJobcardSave('Completed')}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-800"
+                              onClick={() => void handleJobcardSave()}
+                              className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 sm:min-h-[36px] sm:py-1.5"
                             >
-                              <UserCheck className="h-3.5 w-3.5" />
-                              Mark Jobcard Completed
+                              Save Notes
                             </button>
-                          )}
+                            {detailData.jobcard.status !== 'Completed' && (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => void handleJobcardSave('Completed')}
+                                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 sm:min-h-[36px] sm:py-1.5"
+                              >
+                                <UserCheck className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                Complete &amp; Sign Off
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     ) : (
@@ -1160,7 +1221,8 @@ export const TicketsJobcardsView: React.FC<TicketsJobcardsViewProps> = ({
                       )}
                     </div>
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* Unified Conversation Thread & Direct Reply Composer */}
                 <div className="space-y-4 p-5">

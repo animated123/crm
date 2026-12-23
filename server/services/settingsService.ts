@@ -8,6 +8,19 @@ function defaultDomainFromHelpdesk(): string {
   return helpdesk.split('@')[1] || 'codexict.co.ke';
 }
 
+function sanitizeSenderAddress(raw: unknown): string | null {
+  const cleaned = String(raw ?? '').trim().replace(/[\r\n]/g, '');
+  if (!cleaned) return null;
+  if (/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(cleaned)) {
+    return cleaned.toLowerCase();
+  }
+  const match = cleaned.match(/^([^<>]{1,80})<\s*([^\s@<>]+@[^\s@<>]+\.[^\s@<>]+)\s*>$/);
+  if (match) {
+    return `${match[1].trim()} <${match[2].trim().toLowerCase()}>`;
+  }
+  return null;
+}
+
 export function getDefaultAppSettings(): AppSettingsRecord {
   const helpdesk = (process.env.HELPDESK_EMAIL || 'helpdesk@codexict.co.ke').trim().toLowerCase();
   const receivingDomain = defaultDomainFromHelpdesk();
@@ -25,6 +38,10 @@ export function getDefaultAppSettings(): AppSettingsRecord {
     inbound_provider: 'resend',
     helpdesk_email: helpdesk,
     resend_from_email: fromEmail,
+    billing_from_email:
+      process.env.BILLING_FROM_EMAIL?.trim() || 'billing@clients.codexict.co.ke',
+    notifications_from_email:
+      process.env.NOTIFICATIONS_FROM_EMAIL?.trim() || 'notifications@clients.codexict.co.ke',
     resend_receiving_domain: receivingDomain,
     auto_reply_enabled: true,
     reopen_closed_on_reply: true,
@@ -127,6 +144,11 @@ export function getAppSettings(): AppSettingsRecord {
     inbound_provider: inboundProvider,
     helpdesk_email: parseStr('helpdesk_email', defaults.helpdesk_email).trim().toLowerCase(),
     resend_from_email: parseStr('resend_from_email', defaults.resend_from_email).trim(),
+    billing_from_email: parseStr('billing_from_email', defaults.billing_from_email).trim(),
+    notifications_from_email: parseStr(
+      'notifications_from_email',
+      defaults.notifications_from_email,
+    ).trim(),
     resend_receiving_domain: parseStr(
       'resend_receiving_domain',
       defaults.resend_receiving_domain,
@@ -208,8 +230,16 @@ export function updateAppSettings(
         : current.helpdesk_email,
     resend_from_email:
       updates.resend_from_email !== undefined && String(updates.resend_from_email).trim().length > 0
-        ? String(updates.resend_from_email).trim()
+        ? String(updates.resend_from_email).trim().replace(/[\r\n]/g, '')
         : current.resend_from_email,
+    billing_from_email:
+      updates.billing_from_email !== undefined
+        ? sanitizeSenderAddress(updates.billing_from_email) ?? current.billing_from_email
+        : current.billing_from_email,
+    notifications_from_email:
+      updates.notifications_from_email !== undefined
+        ? sanitizeSenderAddress(updates.notifications_from_email) ?? current.notifications_from_email
+        : current.notifications_from_email,
     resend_receiving_domain:
       updates.resend_receiving_domain !== undefined &&
       String(updates.resend_receiving_domain).trim().length > 0
@@ -311,6 +341,8 @@ export function updateAppSettings(
       ['inbound_provider', next.inbound_provider],
       ['helpdesk_email', next.helpdesk_email],
       ['resend_from_email', next.resend_from_email],
+      ['billing_from_email', next.billing_from_email],
+      ['notifications_from_email', next.notifications_from_email],
       ['resend_receiving_domain', next.resend_receiving_domain],
       ['auto_reply_enabled', String(next.auto_reply_enabled)],
       ['reopen_closed_on_reply', String(next.reopen_closed_on_reply)],

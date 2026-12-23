@@ -1486,6 +1486,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Billing From Address (Invoices, Quotes, Receipts &amp; Statements)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={settings.billing_from_email}
+                    onChange={(e) =>
+                      setSettings({ ...settings, billing_from_email: e.target.value })
+                    }
+                    placeholder="billing@clients.codexict.co.ke"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Notifications From Address (SLA Alerts, Campaigns &amp; System Emails)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={settings.notifications_from_email}
+                    onChange={(e) =>
+                      setSettings({ ...settings, notifications_from_email: e.target.value })
+                    }
+                    placeholder="notifications@clients.codexict.co.ke"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
                     Resend Receiving Domain (for Reply-To + Addressing)
                   </label>
                   <input

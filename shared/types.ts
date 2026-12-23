@@ -25,6 +25,8 @@ export interface AppSettingsRecord {
   inbound_provider: 'resend' | 'imap_fallback';
   helpdesk_email: string;
   resend_from_email: string;
+  billing_from_email: string;
+  notifications_from_email: string;
   resend_receiving_domain: string;
   auto_reply_enabled: boolean;
   reopen_closed_on_reply: boolean;
@@ -824,6 +826,48 @@ export interface ExpenseManagerOverview {
   category_totals: Array<{ category: string; source: 'office' | 'project' | 'mixed'; total: number }>;
   expenses: UnifiedExpenseItem[];
   office_expenses: CompanyExpenseRecord[];
+}
+
+export interface ClientStatementLine {
+  id: string;
+  date: string;
+  type: 'invoice' | 'payment';
+  reference: string;
+  description: string;
+  due_date?: string | null;
+  status?: string;
+  debit: number;
+  credit: number;
+  running_balance: number;
+}
+
+export interface ClientStatementData {
+  client: {
+    id: number;
+    client_code: string;
+    name: string;
+    contact_person: string;
+    email: string;
+    phone: string;
+    tax_id: string;
+    billing_address: string;
+    payment_terms: string;
+  };
+  range: {
+    start_date: string | null;
+    end_date: string | null;
+  };
+  opening_balance: number;
+  totals: {
+    total_invoiced: number;
+    total_paid: number;
+    balance_due: number;
+    overdue_amount: number;
+    unpaid_invoice_count: number;
+    overdue_invoice_count: number;
+  };
+  lines: ClientStatementLine[];
+  generated_at: string;
 }
 
 
