@@ -4,6 +4,7 @@ import {
   BellRing,
   Check,
   CheckCircle2,
+  ChevronDown,
   CreditCard,
   ExternalLink,
   FileDown,
@@ -203,6 +204,30 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   const [remindingInvoiceId, setRemindingInvoiceId] = useState<number | null>(null);
   const [sendingBulkReminders, setSendingBulkReminders] = useState(false);
   const [statementClient, setStatementClient] = useState<{ id: number; name: string } | null>(null);
+  const [openInvoiceMenu, setOpenInvoiceMenu] = useState<{
+    id: number;
+    top: number;
+    right: number;
+    openUp: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!openInvoiceMenu) return;
+    const close = () => setOpenInvoiceMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+    };
+  }, [openInvoiceMenu]);
 
   const resolvedBilling: BillingProfile = {
     company_legal_name:
@@ -1185,30 +1210,34 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
               <tr className="border-b border-slate-200 bg-slate-50/70 font-medium text-slate-500">
                 <th className="px-5 py-2.5">Invoice</th>
                 <th className="px-4 py-2.5">Client &amp; Site</th>
-                <th className="px-4 py-2.5">Due Date</th>
-                <th className="px-4 py-2.5">Status</th>
-                <th className="px-4 py-2.5 text-right">Total</th>
-                <th className="px-4 py-2.5 text-right">Balance Due</th>
-                <th className="px-5 py-2.5 text-right">Actions</th>
+                <th className="px-4 py-2.5 whitespace-nowrap">Due Date</th>
+                <th className="px-4 py-2.5 whitespace-nowrap">Status</th>
+                <th className="px-4 py-2.5 text-right whitespace-nowrap">Total</th>
+                <th className="px-4 py-2.5 text-right whitespace-nowrap">Balance Due</th>
+                <th className="px-5 py-2.5 text-right whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {invoices.map((inv) => (
+              {invoices.map((inv) => {
+                const isMenuOpen = openInvoiceMenu?.id === inv.id;
+                const isBusy =
+                  downloadingPdfKey === `Invoice-${inv.id}` || remindingInvoiceId === inv.id;
+                return (
                 <tr key={inv.id} className="hover:bg-slate-50">
-                  <td className="px-5 py-3 align-top">
-                    <div className="font-mono font-semibold text-slate-900">
+                  <td className="px-5 py-3 align-middle">
+                    <div className="font-mono font-semibold whitespace-nowrap text-slate-900">
                       {inv.invoice_number}
                     </div>
-                    <div className="mt-0.5 max-w-[240px] truncate text-slate-700">{inv.title}</div>
+                    <div className="mt-0.5 max-w-[260px] truncate text-slate-700">{inv.title}</div>
                   </td>
-                  <td className="px-4 py-3 align-top">
+                  <td className="px-4 py-3 align-middle">
                     <div className="font-medium text-slate-800">{inv.client_name}</div>
                     <div className="text-[11px] text-slate-500">{inv.site_name}</div>
                   </td>
-                  <td className="px-4 py-3 align-top font-mono text-slate-600 tabular-nums">
+                  <td className="px-4 py-3 align-middle font-mono whitespace-nowrap text-slate-600 tabular-nums">
                     {formatDateOnly(inv.due_date)}
                   </td>
-                  <td className="px-4 py-3 align-top">
+                  <td className="px-4 py-3 align-middle whitespace-nowrap">
                     <span
                       className={`font-medium ${
                         inv.status === 'Paid'
@@ -1223,128 +1252,228 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                       {inv.status}
                     </span>
                   </td>
-                  <td className="px-4 py-3 text-right align-top font-mono tabular-nums text-slate-900">
+                  <td className="px-4 py-3 text-right align-middle font-mono whitespace-nowrap tabular-nums text-slate-900">
                     {formatCurrency(inv.total_amount)}
                   </td>
-                  <td className="px-4 py-3 text-right align-top font-mono font-semibold tabular-nums text-slate-900">
+                  <td className="px-4 py-3 text-right align-middle font-mono font-semibold whitespace-nowrap tabular-nums text-slate-900">
                     {formatCurrency(inv.balance_due)}
                   </td>
-                  <td className="px-5 py-3 text-right align-top">
-                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                  <td className="px-5 py-3 text-right align-middle">
+                    <div className="inline-flex items-center justify-end">
                       <button
                         type="button"
-                        onClick={() => {
-                          setPrintModeHint('print');
-                          setPdfModalError(null);
-                          setPrintDoc({ kind: 'Invoice', data: inv });
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (isMenuOpen) {
+                            setOpenInvoiceMenu(null);
+                            return;
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const spaceBelow = window.innerHeight - rect.bottom;
+                          const openUp = spaceBelow < 320 && rect.top > spaceBelow;
+                          setOpenInvoiceMenu({
+                            id: inv.id,
+                            top: openUp ? rect.top - 6 : rect.bottom + 6,
+                            right: Math.max(12, window.innerWidth - rect.right),
+                            openUp,
+                          });
                         }}
-                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                          isMenuOpen
+                            ? 'border-blue-600 bg-blue-50 text-blue-800'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
                       >
-                        <FileText className="h-3 w-3" />
-                        View
+                        {isBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+                        ) : null}
+                        Actions
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                            isMenuOpen ? 'rotate-180 text-blue-600' : ''
+                          }`}
+                        />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => triggerPrintOrPdf('Invoice', inv, 'print')}
-                        title="Print invoice"
-                        className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                      >
-                        <Printer className="h-3 w-3" />
-                        Print
-                      </button>
-                      <button
-                        type="button"
-                        disabled={downloadingPdfKey === `Invoice-${inv.id}`}
-                        onClick={() => void handleDownloadRealPdf('Invoice', inv)}
-                        title="Generate & download real PDF via aPDF"
-                        className="inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
-                      >
-                        {downloadingPdfKey === `Invoice-${inv.id}` ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <FileDown className="h-3 w-3" />
-                        )}
-                        {downloadingPdfKey === `Invoice-${inv.id}` ? 'Generating...' : 'Download PDF'}
-                      </button>
-                      {canManage && (
-                        <button
-                          type="button"
-                          onClick={() => openEmailDocModal('Invoice', inv)}
-                          title="Email invoice to client"
-                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+
+                      {isMenuOpen && openInvoiceMenu && (
+                        <div
+                          role="menu"
+                          onClick={(e) => e.stopPropagation()}
+                          style={{
+                            position: 'fixed',
+                            top: openInvoiceMenu.openUp ? undefined : `${openInvoiceMenu.top}px`,
+                            bottom: openInvoiceMenu.openUp
+                              ? `${window.innerHeight - openInvoiceMenu.top}px`
+                              : undefined,
+                            right: `${openInvoiceMenu.right}px`,
+                          }}
+                          className="z-50 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1.5 text-left shadow-xl ring-1 ring-black/5"
                         >
-                          <Mail className="h-3 w-3" />
-                          Email
-                        </button>
-                      )}
-                      {inv.balance_due > 0.01 && canManage && (
-                        <button
-                          type="button"
-                          disabled={remindingInvoiceId === inv.id}
-                          onClick={() => void handleSendSingleReminder(inv)}
-                          title="Send payment reminder email"
-                          className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
-                        >
-                          {remindingInvoiceId === inv.id ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <BellRing className="h-3 w-3" />
-                          )}
-                          {remindingInvoiceId === inv.id ? 'Sending...' : 'Remind'}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setStatementClient({
-                            id: inv.client_id,
-                            name: inv.client_name || 'Client',
-                          })
-                        }
-                        title="View client statement"
-                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                      >
-                        <FileText className="h-3 w-3" />
-                        Statement
-                      </button>
-                      {inv.balance_due > 0 && canManage && (
-                        <>
+                          <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                            Document
+                          </div>
                           <button
                             type="button"
+                            role="menuitem"
                             onClick={() => {
-                              setPayModalInvoice(inv);
-                              setPayAmount(String(inv.balance_due));
-                              setPayRef(`TXN-${Date.now().toString().slice(-6)}`);
+                              setOpenInvoiceMenu(null);
+                              setPrintModeHint('print');
+                              setPdfModalError(null);
+                              setPrintDoc({ kind: 'Invoice', data: inv });
                             }}
-                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                            className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
                           >
-                            <CreditCard className="h-3 w-3" />
-                            Record Pay
+                            <FileText className="h-3.5 w-3.5 text-slate-400" />
+                            View Invoice
                           </button>
                           <button
                             type="button"
-                            onClick={() => openManualMpesaModal(inv)}
-                            className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenInvoiceMenu(null);
+                              triggerPrintOrPdf('Invoice', inv, 'print');
+                            }}
+                            className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
                           >
-                            <CheckCircle2 className="h-3 w-3" />
-                            Verify M-Pesa
+                            <Printer className="h-3.5 w-3.5 text-slate-400" />
+                            Print
                           </button>
-                        </>
-                      )}
-                      {inv.balance_due > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => openPaystackModal(inv, 'mpesa')}
-                          className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-800 whitespace-nowrap"
-                        >
-                          <Smartphone className="h-3 w-3" />
-                          Pay Now
-                        </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={downloadingPdfKey === `Invoice-${inv.id}`}
+                            onClick={() => {
+                              setOpenInvoiceMenu(null);
+                              void handleDownloadRealPdf('Invoice', inv);
+                            }}
+                            className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+                          >
+                            {downloadingPdfKey === `Invoice-${inv.id}` ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <FileDown className="h-3.5 w-3.5" />
+                            )}
+                            {downloadingPdfKey === `Invoice-${inv.id}`
+                              ? 'Generating PDF...'
+                              : 'Download PDF'}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenInvoiceMenu(null);
+                              setStatementClient({
+                                id: inv.client_id,
+                                name: inv.client_name || 'Client',
+                              });
+                            }}
+                            className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                          >
+                            <FileText className="h-3.5 w-3.5 text-slate-400" />
+                            Client Statement
+                          </button>
+
+                          {canManage && (
+                            <>
+                              <div className="my-1 border-t border-slate-100" />
+                              <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                Communication
+                              </div>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenInvoiceMenu(null);
+                                  openEmailDocModal('Invoice', inv);
+                                }}
+                                className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                              >
+                                <Mail className="h-3.5 w-3.5 text-slate-400" />
+                                Email Invoice
+                              </button>
+                              {inv.balance_due > 0.01 && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  disabled={remindingInvoiceId === inv.id}
+                                  onClick={() => {
+                                    setOpenInvoiceMenu(null);
+                                    void handleSendSingleReminder(inv);
+                                  }}
+                                  className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-50"
+                                >
+                                  {remindingInvoiceId === inv.id ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <BellRing className="h-3.5 w-3.5 text-amber-600" />
+                                  )}
+                                  {remindingInvoiceId === inv.id
+                                    ? 'Sending Reminder...'
+                                    : 'Send Reminder'}
+                                </button>
+                              )}
+                            </>
+                          )}
+
+                          {inv.balance_due > 0 && (
+                            <>
+                              <div className="my-1 border-t border-slate-100" />
+                              <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                Payments
+                              </div>
+                              {canManage && (
+                                <>
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setOpenInvoiceMenu(null);
+                                      setPayModalInvoice(inv);
+                                      setPayAmount(String(inv.balance_due));
+                                      setPayRef(`TXN-${Date.now().toString().slice(-6)}`);
+                                    }}
+                                    className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                                  >
+                                    <CreditCard className="h-3.5 w-3.5 text-slate-400" />
+                                    Record Payment
+                                  </button>
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setOpenInvoiceMenu(null);
+                                      openManualMpesaModal(inv);
+                                    }}
+                                    className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-emerald-800 hover:bg-emerald-50"
+                                  >
+                                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                                    Verify M-Pesa
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenInvoiceMenu(null);
+                                  openPaystackModal(inv, 'mpesa');
+                                }}
+                                className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                              >
+                                <Smartphone className="h-3.5 w-3.5" />
+                                Pay Now
+                              </button>
+                            </>
+                          )}
+                        </div>
                       )}
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
