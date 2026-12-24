@@ -823,7 +823,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
         if (!silentPending) {
           setPsNotice({
             type: 'err',
-            text: err instanceof Error ? err.message : 'Unable to verify Paystack transaction.',
+            text: err instanceof Error ? err.message : 'Unable to verify online payment.',
           });
         }
         return null;
@@ -909,26 +909,26 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
           onCancel: () => {
             setPsNotice({
               type: 'info',
-              text: 'Paystack popup closed. You can resume checkout, use the hosted link, or verify payment status below.',
+              text: 'Payment window closed. You can resume checkout, use the hosted link, or verify payment status below.',
             });
           },
           onError: (err) => {
             setPsNotice({
               type: 'err',
-              text: err?.message || 'Paystack popup failed to load. Try the hosted checkout link below.',
+              text: err?.message || 'Payment window failed to load. Try the hosted checkout link below.',
             });
           },
         });
       } catch {
         setPsNotice({
           type: 'info',
-          text: 'Checkout session initialized. Continue via the Hosted Paystack Page link below.',
+          text: 'Checkout session initialized. Continue via the Hosted Payment Page link below.',
         });
       }
     } catch (err) {
       setPsNotice({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to start Paystack checkout.',
+        text: err instanceof Error ? err.message : 'Unable to start online checkout.',
       });
     } finally {
       setPsBusy(false);
@@ -2556,7 +2556,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                 key: `pay-${p.id}`,
                 receiptNumber: p.receipt_number,
                 reference: p.reference,
-                channelLabel: linkedTx ? 'M-Pesa (Paystack)' : 'M-Pesa',
+                channelLabel: linkedTx ? 'M-Pesa (Online)' : 'M-Pesa',
                 paidAt: linkedTx?.paid_at || p.payment_date || p.created_at,
                 verificationNote:
                   linkedTx?.gateway_response || p.notes || `Verified (${p.recorded_by})`,
@@ -2570,7 +2570,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                 key: `tx-${tx.id}`,
                 receiptNumber: tx.payment_id ? `#${tx.payment_id}` : 'Verified',
                 reference: tx.reference,
-                channelLabel: 'M-Pesa (Paystack)',
+                channelLabel: 'M-Pesa (Online)',
                 paidAt: tx.paid_at || tx.updated_at || tx.created_at,
                 verificationNote: tx.gateway_response || 'Approved',
                 amount: tx.amount,
@@ -3394,7 +3394,7 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                       className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800 disabled:opacity-50"
                     >
                       <ShieldCheck className="h-3.5 w-3.5" />
-                      {psBusy ? 'Initializing...' : 'Open Paystack Checkout'}
+                      {psBusy ? 'Initializing...' : 'Open Online Checkout'}
                     </button>
                   </div>
                 </form>
@@ -4278,8 +4278,8 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                 </h3>
                 <p className="mt-0.5 text-[11px] text-slate-500">
                   {apdfConfigured
-                    ? 'A real PDF generated via aPDF.io will be attached to this email.'
-                    : 'APDF_API_KEY is not configured; a formatted HTML document email will be sent.'}
+                    ? 'A PDF document will be generated and attached to this email.'
+                    : 'A formatted HTML document email will be sent (PDF service not configured).'}
                 </p>
               </div>
               <button

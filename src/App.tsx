@@ -82,7 +82,15 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<TabKey>('overview');
   const [settingsNavIntent, setSettingsNavIntent] = useState<{
-    subTab?: 'general' | 'users' | 'audit' | 'firebase' | 'resend' | 'paystack' | 'templates';
+    subTab?:
+      | 'general'
+      | 'users'
+      | 'audit'
+      | 'external_services'
+      | 'firebase'
+      | 'resend'
+      | 'paystack'
+      | 'templates';
     templateKey?: 'campaign';
   }>({});
   const [paystackReturnNotice, setPaystackReturnNotice] = useState<{
@@ -94,7 +102,6 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
   const [selectedClientId, setSelectedClientId] = useState<number | null>(null);
-  const [wsConnected, setWsConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -302,9 +309,9 @@ export default function App() {
       ws = new WebSocket(getWebSocketUrl(token));
       wsRef.current = ws;
 
-      ws.onopen = () => setWsConnected(true);
-      ws.onclose = () => setWsConnected(false);
-      ws.onerror = () => setWsConnected(false);
+      ws.onopen = () => {};
+      ws.onclose = () => {};
+      ws.onerror = () => {};
       ws.onmessage = (ev) => {
         try {
           const parsed = typeof ev.data === 'string' ? (JSON.parse(ev.data) as { event?: string }) : null;
@@ -323,7 +330,7 @@ export default function App() {
         void loadWorkspaceData(user);
       };
     } catch {
-      setWsConnected(false);
+      // Silent retry on next session load
     }
 
     return () => {
@@ -351,7 +358,6 @@ export default function App() {
     void logoutSession();
     void signOutFirebase().catch(() => {});
     setUser(null);
-    setWsConnected(false);
     setSelectedTicketId(null);
     setActiveTab('overview');
     setSummary(null);
@@ -751,15 +757,6 @@ export default function App() {
               <span className="font-medium text-slate-700">{portalTitle}</span>
               <span aria-hidden="true">/</span>
               <span className="font-semibold text-slate-900 truncate">{activeNavLabel}</span>
-              {wsConnected && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1.5 text-[11px] text-emerald-700 whitespace-nowrap">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
-                    Live Sync
-                  </span>
-                </>
-              )}
             </div>
           </div>
 

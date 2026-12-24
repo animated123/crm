@@ -15,6 +15,7 @@ export interface UserAccount {
   active: number;
   failed_login_attempts?: number;
   locked_until?: string | null;
+  is_super_admin?: boolean;
   created_at: string;
 }
 
@@ -79,6 +80,18 @@ export interface SettingsRuntimeStatus {
   paystack_mode: 'live' | 'test' | 'unconfigured';
   paystack_webhook_url: string;
   apdf_configured: boolean;
+}
+
+export interface ExternalServiceEntry {
+  id: string;
+  provider: string;
+  service_name: string;
+  category: string;
+  configured: boolean;
+  status_label: string;
+  detail: string;
+  env_keys: string[];
+  config_tab?: 'firebase' | 'resend' | 'paystack' | 'general';
 }
 
 export interface PaystackConfigStatus {

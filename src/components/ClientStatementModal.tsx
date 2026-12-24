@@ -242,7 +242,7 @@ export const ClientStatementModal: React.FC<ClientStatementModalProps> = ({
             </button>
           )}
           <div className="ml-auto text-[11px] text-slate-500">
-            {apdfConfigured ? 'PDF download & attachment ready' : 'Print view ready · Add APDF_API_KEY for PDF files'}
+            {apdfConfigured ? 'PDF download & attachment ready' : 'Print view ready · Enable PDF engine for PDF files'}
           </div>
         </div>
 

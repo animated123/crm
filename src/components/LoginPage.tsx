@@ -206,7 +206,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 04. Email-to-Ticket Sync
               </div>
               <p className="mt-1 text-slate-400">
-                Automated Resend inbound threading with unified ticket replies.
+                Automated inbound email threading with unified ticket replies.
               </p>
             </div>
           </div>

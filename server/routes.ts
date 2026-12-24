@@ -13,6 +13,7 @@ import {
   clearSessionCookie,
   requireAuth,
   requireRoles,
+  requireSuperAdmin,
   setSessionCookie,
   signToken,
   type AuthenticatedRequest,
@@ -1278,6 +1279,85 @@ export function createApiRouter(): Router {
         apdf_configured: apdf.configured,
       },
     });
+  });
+
+  // ── Super Admin: External Services & Vendor Registry ─────────────────────
+  router.get('/settings/external-services', requireSuperAdmin, (_req, res) => {
+    const fb = getFirebaseRuntimeStatus();
+    const inbound = getInboundEmailConfigStatus();
+    const paystack = getPaystackConfigStatus();
+    const apdf = getApdfConfigStatus();
+    const settings = getAppSettings();
+
+    const items = [
+      {
+        id: 'firebase',
+        provider: 'Firebase Authentication',
+        service_name: 'Authentication & Google Login',
+        category: 'Identity & Access',
+        configured: fb.firebase_configured,
+        status_label: fb.firebase_configured ? 'Connected' : 'Not Provisioned',
+        detail: fb.firebase_configured
+          ? `Project: ${fb.firebase_project_id} · Auth Domain: ${fb.firebase_auth_domain}`
+          : 'Google Sign-In provider is not yet provisioned.',
+        env_keys: ['firebase-applet-config.json'],
+        config_tab: 'firebase',
+      },
+      {
+        id: 'resend',
+        provider: 'Resend',
+        service_name: 'Email Delivery & Inbound Threading',
+        category: 'Messaging & Email',
+        configured: inbound.resend_api_configured,
+        status_label: inbound.resend_api_configured
+          ? inbound.resend_webhook_configured
+            ? 'Connected (API + Webhook)'
+            : 'API Connected (Webhook Missing)'
+          : 'Not Configured',
+        detail: `Senders: ${settings.helpdesk_email}, ${settings.billing_from_email}, ${settings.notifications_from_email} · Webhook: ${inbound.resend_webhook_url}`,
+        env_keys: ['RESEND_API_KEY', 'RESEND_WEBHOOK_SECRET'],
+        config_tab: 'resend',
+      },
+      {
+        id: 'paystack',
+        provider: 'Paystack',
+        service_name: 'Online Payments (M-Pesa, Card & Bank)',
+        category: 'Billing & Checkout',
+        configured: paystack.configured,
+        status_label: paystack.configured
+          ? paystack.mode === 'live'
+            ? 'Live Mode'
+            : 'Test Mode'
+          : 'Not Configured',
+        detail: `Currency: ${settings.default_currency} · Webhook: ${paystack.webhook_url}`,
+        env_keys: ['PAYSTACK_SECRET_KEY'],
+        config_tab: 'paystack',
+      },
+      {
+        id: 'apdf',
+        provider: 'aPDF.io',
+        service_name: 'PDF Document Generation Engine',
+        category: 'Documents & Billing',
+        configured: apdf.configured,
+        status_label: apdf.configured ? 'Connected' : 'HTML Fallback',
+        detail: 'Generates downloadable PDF invoices, quotes, client statements, and signed jobcards.',
+        env_keys: ['APDF_API_KEY'],
+        config_tab: 'general',
+      },
+      {
+        id: 'imap',
+        provider: 'Direct IMAP Mailbox',
+        service_name: 'Fallback Inbound Email Poller',
+        category: 'Messaging & Email',
+        configured: Boolean(inbound.imap_configured),
+        status_label: inbound.imap_configured ? 'Active (30s poll)' : 'Not Configured',
+        detail: 'Optional backup email-to-ticket intake when webhook delivery is unavailable.',
+        env_keys: ['HELPDESK_IMAP_HOST', 'HELPDESK_IMAP_USER', 'HELPDESK_IMAP_PASS'],
+        config_tab: 'resend',
+      },
+    ];
+
+    res.json({ items });
   });
 
   router.patch('/settings', requireRoles('Admin'), (req: AuthenticatedRequest, res) => {

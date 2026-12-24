@@ -59,6 +59,10 @@ const SEQUENTIAL_CODE_ALLOWLIST: Record<string, ReadonlySet<string>> = {
   tickets: new Set(['ticket_code', 'ticket_number']),
   email_campaigns: new Set(['campaign_code']),
   company_expenses: new Set(['expense_code']),
+  suppliers: new Set(['supplier_code']),
+  purchase_orders: new Set(['po_number']),
+  goods_received_notes: new Set(['grn_number']),
+  rma_claims: new Set(['rma_number']),
 };
 
 export function getNextSequentialCode(

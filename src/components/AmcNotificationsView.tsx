@@ -341,19 +341,19 @@ export const AmcNotificationsView: React.FC<AmcNotificationsViewProps> = ({
               </div>
               <div className="mt-1 text-xs text-slate-500">
                 {inboundConfig?.resend_api_configured
-                  ? 'Resend SDK outbound & receiving API connected'
-                  : 'Awaiting RESEND_API_KEY in Secrets'}
+                  ? 'Outbound & receiving email service connected'
+                  : 'Outbound email service not configured'}
               </div>
             </div>
             <div>
-              <div className="text-xs font-medium text-slate-500">Resend Inbound Webhook</div>
+              <div className="text-xs font-medium text-slate-500">Inbound Email Webhook</div>
               <div className="mt-1 font-mono text-xs font-semibold text-blue-700">
                 POST {inboundConfig?.resend_webhook_url || '/api/webhooks/resend-inbound'}
               </div>
               <div className="mt-1 text-xs text-slate-600">
                 {inboundConfig?.resend_webhook_configured
-                  ? 'Svix raw-body signature verification active'
-                  : 'Set RESEND_WEBHOOK_SECRET in Secrets to verify email.received events'}
+                  ? 'Raw-body signature verification active'
+                  : 'Webhook signing secret not configured'}
               </div>
               <div className="mt-1 font-mono text-[11px] text-slate-400">
                 Fallback: POST {inboundConfig?.webhook_url || '/api/webhooks/inbound-email'}

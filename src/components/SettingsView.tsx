@@ -9,6 +9,7 @@ import {
   Plus,
   RotateCcw,
   Send,
+  Server,
   Shield,
   ShieldAlert,
   Sliders,
@@ -19,13 +20,14 @@ import {
   X,
 } from 'lucide-react';
 import { AuditLogsView } from './AuditLogsView.tsx';
+import { ExternalServicesPanel } from './ExternalServicesPanel.tsx';
 import {
   apiFetch,
   formatDateOnly,
   resetWorkspaceData,
   signInWithFirebaseGoogle,
 } from '../lib/api.ts';
-import { getFirebaseClientSummary, signInWithGooglePopup } from '../lib/firebase.ts';
+import { signInWithGooglePopup } from '../lib/firebase.ts';
 import type {
   AppSettingsRecord,
   BillingProfile,
@@ -48,7 +50,15 @@ interface SettingsViewProps {
   onRefreshAll: () => Promise<void>;
 }
 
-type SettingsTab = 'general' | 'users' | 'audit' | 'firebase' | 'resend' | 'paystack' | 'templates';
+type SettingsTab =
+  | 'general'
+  | 'users'
+  | 'audit'
+  | 'external_services'
+  | 'firebase'
+  | 'resend'
+  | 'paystack'
+  | 'templates';
 
 function escapePreviewHtml(val: string): string {
   return val
@@ -645,7 +655,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         editHtml !== activeTemplate.html_template),
   );
 
-  const fbClient = getFirebaseClientSummary();
+
   const webhookEndpoint = `${typeof window !== 'undefined' ? window.location.origin : ''}${status?.resend_webhook_url || '/api/webhooks/resend-inbound'}`;
   const paystackWebhookEndpoint = `${typeof window !== 'undefined' ? window.location.origin : ''}${status?.paystack_webhook_url || '/api/payments/paystack/webhook'}`;
 
@@ -677,10 +687,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               { key: 'general', label: 'App Settings', icon: Sliders },
               { key: 'users', label: `System Users (${users.length})`, icon: Users },
               { key: 'audit', label: 'Audit Log', icon: ShieldAlert },
-              { key: 'firebase', label: 'Firebase & Google Login', icon: Shield },
-              { key: 'resend', label: 'Resend Inbound Email', icon: Mail },
-              { key: 'paystack', label: 'Paystack Payments', icon: CreditCard },
+              { key: 'firebase', label: 'Authentication & Login', icon: Shield },
+              { key: 'resend', label: 'Email Delivery & Inbound', icon: Mail },
+              { key: 'paystack', label: 'Online Payments', icon: CreditCard },
               { key: 'templates', label: 'Email Templates', icon: FileCode2 },
+              ...(currentUser.is_super_admin
+                ? [{ key: 'external_services' as const, label: 'External Services', icon: Server }]
+                : []),
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -994,9 +1007,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </label>
 
                 <div className="text-xs font-medium text-slate-600 whitespace-nowrap">
-                  aPDF.io Engine:{' '}
+                  PDF Generation Service:{' '}
                   <span className={status?.apdf_configured ? 'text-emerald-700' : 'text-amber-700'}>
-                    {status?.apdf_configured ? 'Connected (APDF_API_KEY set)' : 'Not configured (HTML fallback)'}
+                    {status?.apdf_configured ? 'Connected' : 'Not configured (HTML fallback)'}
                   </span>
                 </div>
               </div>
@@ -1257,35 +1270,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 3: FIREBASE & GOOGLE LOGIN */}
+      {/* TAB 3: AUTHENTICATION & LOGIN */}
       {subTab === 'firebase' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:grid-cols-3">
             <div>
-              <div className="text-xs font-medium text-slate-500">Firebase Integration</div>
+              <div className="text-xs font-medium text-slate-500">Single Sign-On (SSO) Service</div>
               <div
                 className={`mt-1 text-sm font-semibold ${
                   status?.firebase_configured ? 'text-emerald-700' : 'text-amber-700'
                 }`}
               >
-                {status?.firebase_configured ? 'Connected (Web + Admin Verify)' : 'Not Provisioned'}
+                {status?.firebase_configured ? 'Connected (Web + Server Verify)' : 'Not Provisioned'}
               </div>
               <div className="mt-1 text-xs text-slate-500">
-                Server verifies Firebase Google ID tokens before issuing Codexict CRM sessions.
+                Server verifies Google ID tokens before issuing Codexict CRM sessions.
               </div>
             </div>
             <div>
-              <div className="text-xs font-medium text-slate-500">Firebase Project ID</div>
+              <div className="text-xs font-medium text-slate-500">Identity Provider Scope</div>
               <div className="mt-1 font-mono text-xs font-semibold text-slate-900">
-                {status?.firebase_project_id || fbClient.projectId}
+                {status?.firebase_configured ? 'Google OAuth 2.0 Active' : 'Pending Setup'}
               </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-500">
-                Auth Domain: {status?.firebase_auth_domain || fbClient.authDomain}
+              <div className="mt-1 text-[11px] text-slate-500">
+                Token verification is handled strictly on the backend server.
               </div>
             </div>
             <div className="flex flex-col justify-between gap-2">
               <div className="text-xs text-slate-600">
-                Verify your Firebase Google popup flow and link your Google account immediately.
+                Verify your Google sign-in flow and link your account immediately.
               </div>
               <button
                 type="button"
@@ -1308,7 +1321,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Google Sign-In &amp; Provisioning Rules
               </h3>
               <p className="mt-1 text-xs text-slate-500">
-                Control whether users can sign in with Google via Firebase and how new Google accounts are provisioned.
+                Control whether users can sign in with Google and how new Google accounts are provisioned.
               </p>
             </div>
 
@@ -1324,7 +1337,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
                 <span>
                   <span className="block font-semibold text-slate-900">
-                    Enable Login with Google (Firebase Auth)
+                    Enable Login with Google
                   </span>
                   <span className="text-slate-500">
                     Displays the Continue with Google button in the Sign-In modal and verifies Google ID tokens on the server.
@@ -1395,51 +1408,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 disabled={saving}
                 className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
               >
-                {saving ? 'Saving...' : 'Save Firebase Auth Settings'}
+                {saving ? 'Saving...' : 'Save Login Settings'}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* TAB 4: RESEND INBOUND & OUTBOUND EMAIL */}
+      {/* TAB 4: EMAIL DELIVERY & INBOUND */}
       {subTab === 'resend' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:grid-cols-3">
             <div>
-              <div className="text-xs font-medium text-slate-500">Resend API Key Secret</div>
+              <div className="text-xs font-medium text-slate-500">Outbound Email Service</div>
               <div
                 className={`mt-1 text-sm font-semibold ${
                   status?.resend_api_configured ? 'text-emerald-700' : 'text-amber-700'
                 }`}
               >
                 {status?.resend_api_configured
-                  ? 'Configured (Server Secret Active)'
-                  : 'Missing RESEND_API_KEY'}
+                  ? 'Configured (Active)'
+                  : 'Not Configured'}
               </div>
               <div className="mt-1 text-xs text-slate-500">
-                API keys stay strictly in server Secrets and are never exposed to the browser.
+                Credentials stay strictly on the server and are never exposed to the browser.
               </div>
             </div>
 
             <div>
-              <div className="text-xs font-medium text-slate-500">Resend Webhook Signing</div>
+              <div className="text-xs font-medium text-slate-500">Inbound Webhook Verification</div>
               <div
                 className={`mt-1 text-sm font-semibold ${
                   status?.resend_webhook_configured ? 'text-emerald-700' : 'text-amber-700'
                 }`}
               >
                 {status?.resend_webhook_configured
-                  ? 'Svix Verification Active'
-                  : 'Missing RESEND_WEBHOOK_SECRET'}
+                  ? 'Signature Verification Active'
+                  : 'Not Configured'}
               </div>
               <div className="mt-1 text-xs text-slate-500">
-                Verifies <code className="font-mono">email.received</code> payloads against raw request body.
+                Verifies incoming email webhook payloads against the raw request body.
               </div>
             </div>
 
             <div>
-              <div className="text-xs font-medium text-slate-500">Resend Webhook Endpoint</div>
+              <div className="text-xs font-medium text-slate-500">Inbound Webhook Endpoint</div>
               <div className="mt-1 flex items-center gap-1.5">
                 <code className="truncate rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-blue-700">
                   {webhookEndpoint}
@@ -1473,10 +1486,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             <div className="p-5">
               <h3 className="font-display text-sm font-semibold text-slate-900">
-                Resend Inbound &amp; Outbound Mail Settings
+                Email Delivery &amp; Inbound Settings
               </h3>
               <p className="mt-1 text-xs text-slate-500">
-                Use Resend Receiving for automatic email-to-ticket creation and threaded client replies.
+                Manage sender addresses and automatic email-to-ticket creation with threaded client replies.
               </p>
             </div>
 
@@ -1496,8 +1509,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                   >
-                    <option value="resend">Resend Receiving (email.received Webhook)</option>
-                    <option value="imap_fallback">IMAP Mailbox Fallback + Resend</option>
+                    <option value="resend">Webhook Email Receiving</option>
+                    <option value="imap_fallback">IMAP Mailbox Fallback + Webhook</option>
                   </select>
                 </div>
 
@@ -1519,7 +1532,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Outbound Resend From Address
+                    Helpdesk Outbound From Address
                   </label>
                   <input
                     type="text"
@@ -1567,7 +1580,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Resend Receiving Domain (for Reply-To + Addressing)
+                    Receiving Domain (for Reply-To + Addressing)
                   </label>
                   <input
                     type="text"
@@ -1666,7 +1679,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 disabled={saving}
                 className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
               >
-                {saving ? 'Saving...' : 'Save Resend Email Settings'}
+                {saving ? 'Saving...' : 'Save Email Settings'}
               </button>
             </div>
           </form>
@@ -1681,7 +1694,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Verify Inbound Email-to-Ticket Routing
               </h4>
               <p className="mt-0.5 text-xs text-slate-500">
-                Runs the Resend inbound consolidation pipeline using your configured helpdesk email ({settings.helpdesk_email}).
+                Runs the inbound email consolidation pipeline using your configured helpdesk email ({settings.helpdesk_email}).
               </p>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1721,12 +1734,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 4.5: PAYSTACK PAYMENTS */}
+      {/* TAB 4.5: ONLINE PAYMENTS */}
       {subTab === 'paystack' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:grid-cols-3">
             <div>
-              <div className="text-xs font-medium text-slate-500">Paystack Secret Key</div>
+              <div className="text-xs font-medium text-slate-500">Payment Gateway</div>
               <div
                 className={`mt-1 text-sm font-semibold ${
                   status?.paystack_configured
@@ -1738,12 +1751,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 {status?.paystack_configured
                   ? status.paystack_mode === 'live'
-                    ? 'Live Mode Active (sk_live_...)'
-                    : 'Test Mode Active (sk_test_...)'
-                  : 'Missing PAYSTACK_SECRET_KEY'}
+                    ? 'Live Mode Active'
+                    : 'Test Mode Active'
+                  : 'Not Configured'}
               </div>
               <div className="mt-1 text-xs text-slate-500">
-                Secret keys are stored exclusively in server environment variables and never exposed to the browser.
+                Credentials are stored exclusively on the server and never exposed to the browser.
               </div>
             </div>
 
@@ -1760,7 +1773,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div>
-              <div className="text-xs font-medium text-slate-500">Paystack Webhook Endpoint</div>
+              <div className="text-xs font-medium text-slate-500">Payment Webhook Endpoint</div>
               <div className="mt-1 flex items-center gap-1.5">
                 <code className="truncate rounded border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] text-blue-700">
                   {paystackWebhookEndpoint}
@@ -1773,7 +1786,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     setTimeout(() => setCopiedPaystackWebhook(false), 2000);
                   }}
                   className="rounded border border-slate-300 p-1.5 text-slate-600 hover:bg-slate-50"
-                  title="Copy Paystack webhook URL"
+                  title="Copy payment webhook URL"
                 >
                   {copiedPaystackWebhook ? (
                     <Check className="h-3.5 w-3.5 text-emerald-700" />
@@ -1783,32 +1796,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </button>
               </div>
               <div className="mt-1 font-mono text-[11px] text-slate-500">
-                Verified via HMAC-SHA512 (x-paystack-signature)
+                Verified via HMAC-SHA512 signature header
               </div>
             </div>
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 text-xs">
             <h3 className="font-display text-sm font-semibold text-slate-900">
-              How Paystack Checkout &amp; Webhooks Work
+              How Online Checkout &amp; Webhooks Work
             </h3>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-slate-600 leading-relaxed">
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
-                <div className="font-semibold text-slate-900">1. Server Secret Key Setup</div>
+                <div className="font-semibold text-slate-900">1. Server Configuration</div>
                 <p>
-                  Set <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px] text-slate-800">PAYSTACK_SECRET_KEY</code> in your server environment secrets (e.g. <code className="font-mono text-[11px]">sk_test_...</code> for sandbox testing or <code className="font-mono text-[11px]">sk_live_...</code> for production).
+                  Configure the payment gateway secret key in server environment secrets (test mode for sandbox validation or live mode for production).
                 </p>
                 <p>
-                  Checkout sessions initialize server-side via <code className="font-mono text-[11px]">/transaction/initialize</code> and open Paystack Inline using the single-use <code className="font-mono text-[11px]">access_code</code>.
+                  Checkout sessions initialize server-side and open inline payment prompts using single-use session tokens.
                 </p>
               </div>
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
-                <div className="font-semibold text-slate-900">2. Paystack Dashboard Webhook</div>
+                <div className="font-semibold text-slate-900">2. Webhook Settlement</div>
                 <p>
-                  In your Paystack Dashboard under <strong>Settings &rarr; API Keys &amp; Webhooks</strong>, paste the webhook URL above so asynchronous <code className="font-mono text-[11px]">charge.success</code> notifications automatically mark invoices Paid.
+                  Point your payment gateway webhook URL to the endpoint above so asynchronous payment confirmations automatically mark invoices Paid.
                 </p>
                 <p>
-                  Every webhook payload is authenticated with <code className="font-mono text-[11px]">x-paystack-signature</code> (HMAC-SHA512 over the raw body) and re-verified against Paystack before issuing a receipt.
+                  Every webhook payload is authenticated with HMAC-SHA512 over the raw body and re-verified before issuing a receipt.
                 </p>
               </div>
             </div>
@@ -2001,6 +2014,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* TAB: IMMUTABLE SYSTEM AUDIT LOG */}
       {subTab === 'audit' && <AuditLogsView />}
+
+      {/* TAB: EXTERNAL SERVICES (SUPER ADMIN ONLY) */}
+      {subTab === 'external_services' && currentUser.is_super_admin && (
+        <ExternalServicesPanel
+          onOpenConfigTab={(tab) => {
+            setFeedback(null);
+            setSubTab(tab);
+          }}
+        />
+      )}
 
       {/* CREATE / EDIT SYSTEM USER MODAL */}
       {createUserOpen && (

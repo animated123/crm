@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
-import { db } from './db.ts';
+import { db, isAutoAdminEmail } from './db.ts';
 import type { UserAccount, UserRole } from '../shared/types.ts';
 
 const RUNTIME_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
@@ -62,11 +62,16 @@ export function verifyToken(token: string): TokenPayload | null {
 }
 
 export function getUserById(id: number): UserAccount | undefined {
-  return db
+  const row = db
     .prepare(
       'SELECT id, name, email, role, phone, specialty, avatar_url, client_id, active, created_at FROM users WHERE id = ? AND active = 1',
     )
     .get(id) as UserAccount | undefined;
+  if (!row) return undefined;
+  return {
+    ...row,
+    is_super_admin: isAutoAdminEmail(row.email),
+  };
 }
 
 export const SESSION_COOKIE_NAME = 'fg_session';
@@ -198,4 +203,20 @@ export function requireRoles(...roles: UserRole[]) {
     }
     next();
   };
+}
+
+export function requireSuperAdmin(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!req.user) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  if (!isAutoAdminEmail(req.user.email)) {
+    res.status(403).json({ error: 'Forbidden: Super Admin access required.' });
+    return;
+  }
+  next();
 }
