@@ -1093,4 +1093,47 @@ export interface TeamMentionRecord {
   created_at: string;
 }
 
+export type DeliveryNoteStatus = 'Draft' | 'Dispatched' | 'Delivered' | 'Signed' | 'Cancelled';
 
+export interface DeliveryNoteItemRecord {
+  id: number;
+  delivery_note_id: number;
+  stock_item_id: number | null;
+  description: string;
+  serial_numbers: string;
+  unit: string;
+  qty_ordered: number;
+  qty_delivered: number;
+  notes: string;
+}
+
+export interface DeliveryNoteRecord {
+  id: number;
+  dnote_number: string;
+  client_id: number;
+  client_name?: string;
+  site_id: number | null;
+  site_name?: string | null;
+  invoice_id: number | null;
+  invoice_number?: string | null;
+  quote_id: number | null;
+  quote_number?: string | null;
+  jobcard_id: number | null;
+  jobcard_number?: string | null;
+  status: DeliveryNoteStatus;
+  delivery_date: string;
+  dispatched_by: string;
+  driver_name: string;
+  vehicle_reg: string;
+  recipient_name: string;
+  recipient_phone: string;
+  recipient_id_no: string;
+  recipient_signature_data: string | null;
+  signed_at: string | null;
+  emailed_at: string | null;
+  notes: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  items: DeliveryNoteItemRecord[];
+}

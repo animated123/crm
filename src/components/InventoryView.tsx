@@ -7,6 +7,7 @@ import {
   SerialUnitsPanel,
   SuppliersPanel,
 } from './OperationsProcurementPanels.tsx';
+import { DeliveryNotesPanel } from './DeliveryNotesPanel.tsx';
 import type {
   AssetRecord,
   ClientRecord,
@@ -244,7 +245,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onRefreshAll,
 }) => {
   const [subTab, setSubTab] = useState<
-    'catalog' | 'movements' | 'restock' | 'suppliers' | 'purchase_orders' | 'serials' | 'rma'
+    'catalog' | 'movements' | 'restock' | 'suppliers' | 'purchase_orders' | 'delivery_notes' | 'serials' | 'rma'
   >('catalog');
   const [lowOnly, setLowOnly] = useState(false);
   const [search, setSearch] = useState('');
@@ -540,6 +541,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </button>
               </>
             )}
+            <button
+              type="button"
+              onClick={() => setSubTab('delivery_notes')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                subTab === 'delivery_notes'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Delivery Notes
+            </button>
             <button
               type="button"
               onClick={() => setSubTab('rma')}
@@ -840,6 +852,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
       {subTab === 'serials' && (
         <SerialUnitsPanel user={user} stockItems={stockItems} onRefreshAll={onRefreshAll} />
+      )}
+
+      {subTab === 'delivery_notes' && (
+        <DeliveryNotesPanel
+          user={user}
+          clients={clients}
+          stockItems={stockItems}
+        />
       )}
 
       {subTab === 'rma' && (

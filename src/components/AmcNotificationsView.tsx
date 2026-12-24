@@ -347,16 +347,16 @@ export const AmcNotificationsView: React.FC<AmcNotificationsViewProps> = ({
             </div>
             <div>
               <div className="text-xs font-medium text-slate-500">Inbound Email Webhook</div>
-              <div className="mt-1 font-mono text-xs font-semibold text-blue-700">
-                POST {inboundConfig?.resend_webhook_url || '/api/webhooks/resend-inbound'}
+              <div className="mt-1 font-mono text-xs font-semibold text-blue-700 break-all">
+                POST {inboundConfig?.resend_webhook_url || 'https://crm.codexict.co.ke/api/webhooks/resend-inbound'}
               </div>
               <div className="mt-1 text-xs text-slate-600">
                 {inboundConfig?.resend_webhook_configured
                   ? 'Raw-body signature verification active'
                   : 'Webhook signing secret not configured'}
               </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-400">
-                Fallback: POST {inboundConfig?.webhook_url || '/api/webhooks/inbound-email'}
+              <div className="mt-1 font-mono text-[11px] text-slate-400 break-all">
+                Fallback: POST {inboundConfig?.webhook_url || 'https://crm.codexict.co.ke/api/webhooks/inbound-email'}
               </div>
             </div>
             <div>

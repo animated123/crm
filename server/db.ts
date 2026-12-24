@@ -63,6 +63,7 @@ const SEQUENTIAL_CODE_ALLOWLIST: Record<string, ReadonlySet<string>> = {
   purchase_orders: new Set(['po_number']),
   goods_received_notes: new Set(['grn_number']),
   rma_claims: new Set(['rma_number']),
+  delivery_notes: new Set(['dnote_number']),
 };
 
 export function getNextSequentialCode(
@@ -699,6 +700,45 @@ export function initDatabase(): void {
       stock_item_id INTEGER REFERENCES stock_items(id) ON DELETE SET NULL,
       qty_received REAL NOT NULL DEFAULT 0,
       serial_numbers_json TEXT NOT NULL DEFAULT '[]',
+      notes TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS delivery_notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      dnote_number TEXT NOT NULL UNIQUE,
+      client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+      site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL,
+      invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+      quote_id INTEGER REFERENCES quotes(id) ON DELETE SET NULL,
+      jobcard_id INTEGER REFERENCES jobcards(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'Draft' CHECK(status IN ('Draft', 'Dispatched', 'Delivered', 'Signed', 'Cancelled')),
+      delivery_date TEXT NOT NULL,
+      dispatched_by TEXT NOT NULL DEFAULT '',
+      driver_name TEXT NOT NULL DEFAULT '',
+      vehicle_reg TEXT NOT NULL DEFAULT '',
+      recipient_name TEXT NOT NULL DEFAULT '',
+      recipient_phone TEXT NOT NULL DEFAULT '',
+      recipient_id_no TEXT NOT NULL DEFAULT '',
+      recipient_signature_data TEXT,
+      signed_at TEXT,
+      emailed_at TEXT,
+      notes TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_delivery_notes_client ON delivery_notes(client_id, status);
+
+    CREATE TABLE IF NOT EXISTS delivery_note_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      delivery_note_id INTEGER NOT NULL REFERENCES delivery_notes(id) ON DELETE CASCADE,
+      stock_item_id INTEGER REFERENCES stock_items(id) ON DELETE SET NULL,
+      description TEXT NOT NULL,
+      serial_numbers TEXT NOT NULL DEFAULT '',
+      unit TEXT NOT NULL DEFAULT 'unit',
+      qty_ordered REAL NOT NULL DEFAULT 1,
+      qty_delivered REAL NOT NULL DEFAULT 1,
       notes TEXT NOT NULL DEFAULT ''
     );
 

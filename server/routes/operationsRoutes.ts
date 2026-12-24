@@ -9,6 +9,9 @@ import {
 } from '../services/emailService.ts';
 import { getAppSettings } from '../services/settingsService.ts';
 import type {
+  DeliveryNoteItemRecord,
+  DeliveryNoteRecord,
+  DeliveryNoteStatus,
   GoodsReceivedNoteItemRecord,
   GoodsReceivedNoteRecord,
   PurchaseOrderItemRecord,
@@ -1669,6 +1672,545 @@ export function registerOperationsRoutes(router: Router): void {
       db.prepare('UPDATE team_mentions SET is_read = 1 WHERE mentioned_user_id = ?').run(
         req.user!.id,
       );
+      res.json({ ok: true });
+    },
+  );
+
+  // ── Delivery Notes (DNotes) ───────────────────────────────────────────────
+  const DNOTE_STATUSES: DeliveryNoteStatus[] = [
+    'Draft',
+    'Dispatched',
+    'Delivered',
+    'Signed',
+    'Cancelled',
+  ];
+
+  function isValidSignatureDataUrl(val: unknown): val is string {
+    if (typeof val !== 'string') return false;
+    return (
+      val.length <= 350_000 &&
+      /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(val.trim())
+    );
+  }
+
+  function loadDeliveryNotes(whereClause = '', params: Array<string | number> = []): DeliveryNoteRecord[] {
+    const rows = db
+      .prepare(
+        `SELECT dn.*,
+                c.name AS client_name,
+                s.name AS site_name,
+                inv.invoice_number,
+                q.quote_number,
+                jc.jobcard_number
+         FROM delivery_notes dn
+         LEFT JOIN clients c ON c.id = dn.client_id
+         LEFT JOIN sites s ON s.id = dn.site_id
+         LEFT JOIN invoices inv ON inv.id = dn.invoice_id
+         LEFT JOIN quotes q ON q.id = dn.quote_id
+         LEFT JOIN jobcards jc ON jc.id = dn.jobcard_id
+         ${whereClause}
+         ORDER BY dn.id DESC`,
+      )
+      .all(...params) as unknown as Array<Omit<DeliveryNoteRecord, 'items'>>;
+
+    if (rows.length === 0) return [];
+    const ids = rows.map((r) => r.id);
+    const placeholders = ids.map(() => '?').join(',');
+    const itemRows = db
+      .prepare(`SELECT * FROM delivery_note_items WHERE delivery_note_id IN (${placeholders}) ORDER BY id ASC`)
+      .all(...ids) as unknown as DeliveryNoteItemRecord[];
+
+    const byNote = new Map<number, DeliveryNoteItemRecord[]>();
+    for (const item of itemRows) {
+      const list = byNote.get(item.delivery_note_id) || [];
+      list.push(item);
+      byNote.set(item.delivery_note_id, list);
+    }
+    return rows.map((r) => ({ ...r, items: byNote.get(r.id) || [] }));
+  }
+
+  function buildDeliveryNoteHtml(dn: DeliveryNoteRecord): string {
+    const settings = getAppSettings();
+    const company = settings.company_legal_name || settings.company_name || 'Codexict Solutions Ltd';
+    const itemRows = dn.items
+      .map(
+        (it, idx) => `
+          <tr>
+            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;color:#64748b;">${idx + 1}</td>
+            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">
+              <div style="font-weight:600;color:#0f172a;">${escapeHtml(it.description)}</div>
+              ${it.serial_numbers ? `<div style="font-family:monospace;font-size:11px;color:#475569;margin-top:2px;">S/N: ${escapeHtml(it.serial_numbers)}</div>` : ''}
+            </td>
+            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:center;">${escapeHtml(it.unit || 'unit')}</td>
+            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-family:monospace;">${Number(it.qty_ordered)}</td>
+            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-family:monospace;font-weight:700;">${Number(it.qty_delivered)}</td>
+          </tr>`,
+      )
+      .join('');
+
+    const signatureBlock =
+      dn.recipient_signature_data && isValidSignatureDataUrl(dn.recipient_signature_data)
+        ? `<img src="${dn.recipient_signature_data}" alt="Recipient signature" style="max-height:70px;max-width:240px;display:block;margin-top:4px;" />`
+        : `<div style="height:48px;border-bottom:1px dashed #94a3b8;margin-top:12px;"></div>`;
+
+    return `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Delivery Note ${escapeHtml(dn.dnote_number)}</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 28px; font-size: 13px; }
+    @media print { body { margin: 12px; } }
+  </style>
+</head>
+<body>
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:20px;">
+    <div>
+      <h1 style="margin:0;font-size:20px;">${escapeHtml(company)}</h1>
+      <div style="color:#475569;margin-top:4px;font-size:12px;">
+        ${[settings.company_address_line1, settings.company_address_line2].filter(Boolean).map(escapeHtml).join(', ')}
+      </div>
+      <div style="color:#475569;font-size:12px;">
+        ${[settings.company_email || settings.notifications_from_email, settings.company_phone].filter(Boolean).map(escapeHtml).join(' &middot; ')}
+      </div>
+    </div>
+    <div style="text-align:right;">
+      <div style="font-size:18px;font-weight:700;letter-spacing:0.04em;">DELIVERY NOTE</div>
+      <div style="font-family:monospace;font-size:14px;font-weight:700;margin-top:4px;">${escapeHtml(dn.dnote_number)}</div>
+      <div style="font-size:12px;color:#475569;margin-top:2px;">Date: <strong>${escapeHtml(dn.delivery_date)}</strong> &middot; Status: <strong>${escapeHtml(dn.status)}</strong></div>
+    </div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px;font-size:12px;">
+    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:12px;">
+      <div style="font-weight:700;color:#475569;text-transform:uppercase;font-size:10px;margin-bottom:4px;">Deliver To</div>
+      <div style="font-weight:700;font-size:13px;">${escapeHtml(dn.client_name || 'Client')}</div>
+      ${dn.site_name ? `<div style="color:#334155;margin-top:2px;">Site: ${escapeHtml(dn.site_name)}</div>` : ''}
+      ${dn.invoice_number ? `<div style="color:#334155;margin-top:2px;">Invoice Ref: <strong>${escapeHtml(dn.invoice_number)}</strong></div>` : ''}
+      ${dn.quote_number ? `<div style="color:#334155;margin-top:2px;">Quote Ref: <strong>${escapeHtml(dn.quote_number)}</strong></div>` : ''}
+      ${dn.jobcard_number ? `<div style="color:#334155;margin-top:2px;">Jobcard Ref: <strong>${escapeHtml(dn.jobcard_number)}</strong></div>` : ''}
+    </div>
+    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:12px;">
+      <div style="font-weight:700;color:#475569;text-transform:uppercase;font-size:10px;margin-bottom:4px;">Dispatch Details</div>
+      <div>Dispatched By: <strong>${escapeHtml(dn.dispatched_by || dn.created_by)}</strong></div>
+      <div>Driver / Courier: <strong>${escapeHtml(dn.driver_name || '—')}</strong></div>
+      <div>Vehicle Reg: <strong>${escapeHtml(dn.vehicle_reg || '—')}</strong></div>
+    </div>
+  </div>
+
+  <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:18px;">
+    <thead>
+      <tr style="background:#f1f5f9;border-bottom:1px solid #cbd5e1;text-align:left;">
+        <th style="padding:8px 10px;width:36px;">#</th>
+        <th style="padding:8px 10px;">Description &amp; Serial Numbers</th>
+        <th style="padding:8px 10px;text-align:center;width:70px;">Unit</th>
+        <th style="padding:8px 10px;text-align:right;width:85px;">Ordered</th>
+        <th style="padding:8px 10px;text-align:right;width:85px;">Delivered</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${itemRows || '<tr><td colspan="5" style="padding:16px;text-align:center;color:#64748b;">No items listed.</td></tr>'}
+    </tbody>
+  </table>
+
+  ${dn.notes ? `<div style="font-size:12px;color:#334155;background:#f8fafc;border-left:3px solid #0f172a;padding:10px 12px;margin-bottom:20px;"><strong>Notes:</strong> ${escapeHtml(dn.notes)}</div>` : ''}
+
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:26px;font-size:12px;">
+    <div style="border:1px solid #e2e8f0;border-radius:6px;padding:12px;">
+      <div style="font-weight:700;color:#475569;text-transform:uppercase;font-size:10px;">Dispatched By</div>
+      <div style="margin-top:6px;">Name: <strong>${escapeHtml(dn.dispatched_by || dn.created_by)}</strong></div>
+      <div style="margin-top:4px;">Date: <strong>${escapeHtml(dn.delivery_date)}</strong></div>
+      <div style="height:48px;border-bottom:1px dashed #94a3b8;margin-top:12px;"></div>
+    </div>
+    <div style="border:1px solid #e2e8f0;border-radius:6px;padding:12px;">
+      <div style="font-weight:700;color:#475569;text-transform:uppercase;font-size:10px;">Received In Good Order By</div>
+      <div style="margin-top:6px;">Name: <strong>${escapeHtml(dn.recipient_name || '____________________')}</strong></div>
+      <div style="margin-top:4px;">Phone / ID: <strong>${escapeHtml([dn.recipient_phone, dn.recipient_id_no].filter(Boolean).join(' · ') || '____________________')}</strong></div>
+      ${signatureBlock}
+      ${dn.signed_at ? `<div style="font-size:10px;color:#64748b;margin-top:4px;">Signed: ${escapeHtml(dn.signed_at)}</div>` : ''}
+    </div>
+  </div>
+</body>
+</html>`;
+  }
+
+  router.get('/delivery-notes', (req: AuthenticatedRequest, res) => {
+    const isClient = req.user?.role === 'Client';
+    if (isClient) {
+      if (!req.user?.client_id) {
+        res.json({ items: [] });
+        return;
+      }
+      res.json({ items: loadDeliveryNotes('WHERE dn.client_id = ?', [req.user.client_id]) });
+      return;
+    }
+    res.json({ items: loadDeliveryNotes() });
+  });
+
+  router.post(
+    '/delivery-notes',
+    requireRoles('Admin', 'Dispatcher', 'Technician'),
+    (req: AuthenticatedRequest, res) => {
+      const clientId = Number(req.body?.client_id);
+      if (!clientId) {
+        res.status(400).json({ error: 'Client is required.' });
+        return;
+      }
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      const items = rawItems
+        .map((it: Record<string, unknown>) => ({
+          stock_item_id: it.stock_item_id ? Number(it.stock_item_id) : null,
+          description: String(it.description || '').trim(),
+          serial_numbers: String(it.serial_numbers || '').trim(),
+          unit: String(it.unit || 'unit').trim() || 'unit',
+          qty_ordered: Math.max(0, Number(it.qty_ordered ?? it.qty_delivered ?? 1)),
+          qty_delivered: Math.max(0, Number(it.qty_delivered ?? it.qty_ordered ?? 1)),
+          notes: String(it.notes || '').trim(),
+        }))
+        .filter((it: { description: string }) => it.description.length > 0);
+
+      if (items.length === 0) {
+        res.status(400).json({ error: 'Add at least one line item to the delivery note.' });
+        return;
+      }
+
+      const year = new Date().getFullYear();
+      const now = new Date().toISOString();
+      const deliveryDate = String(req.body?.delivery_date || now.slice(0, 10)).trim();
+      const status: DeliveryNoteStatus = DNOTE_STATUSES.includes(req.body?.status)
+        ? req.body.status
+        : 'Draft';
+
+      const createdId = runInTransaction(() => {
+        const dnoteNumber = getNextSequentialCode('delivery_notes', 'dnote_number', `DN-${year}-`, 101);
+        const info = db
+          .prepare(
+            `INSERT INTO delivery_notes
+              (dnote_number, client_id, site_id, invoice_id, quote_id, jobcard_id, status, delivery_date, dispatched_by, driver_name, vehicle_reg, recipient_name, recipient_phone, recipient_id_no, notes, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            dnoteNumber,
+            clientId,
+            req.body?.site_id ? Number(req.body.site_id) : null,
+            req.body?.invoice_id ? Number(req.body.invoice_id) : null,
+            req.body?.quote_id ? Number(req.body.quote_id) : null,
+            req.body?.jobcard_id ? Number(req.body.jobcard_id) : null,
+            status,
+            deliveryDate,
+            String(req.body?.dispatched_by || req.user!.name).trim(),
+            String(req.body?.driver_name || '').trim(),
+            String(req.body?.vehicle_reg || '').trim(),
+            String(req.body?.recipient_name || '').trim(),
+            String(req.body?.recipient_phone || '').trim(),
+            String(req.body?.recipient_id_no || '').trim(),
+            String(req.body?.notes || '').trim(),
+            req.user!.name,
+            now,
+            now,
+          );
+        const dnId = Number(info.lastInsertRowid);
+        const insertItem = db.prepare(
+          `INSERT INTO delivery_note_items (delivery_note_id, stock_item_id, description, serial_numbers, unit, qty_ordered, qty_delivered, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        for (const it of items) {
+          insertItem.run(
+            dnId,
+            it.stock_item_id,
+            it.description,
+            it.serial_numbers,
+            it.unit,
+            it.qty_ordered,
+            it.qty_delivered,
+            it.notes,
+          );
+        }
+        return dnId;
+      });
+
+      const created = loadDeliveryNotes('WHERE dn.id = ?', [createdId])[0];
+      logAuditEvent({
+        actor: req.user,
+        action: 'DELIVERY_NOTE_CREATED',
+        entityType: 'delivery_note',
+        entityId: created.id,
+        entityLabel: created.dnote_number,
+        summary: `Created delivery note ${created.dnote_number} for ${created.client_name || 'Client'}.`,
+        req,
+      });
+      broadcastEvent('delivery_note:updated', { id: created.id });
+      res.status(201).json({ item: created });
+    },
+  );
+
+  router.post(
+    '/delivery-notes/from-invoice/:invoiceId',
+    requireRoles('Admin', 'Dispatcher'),
+    (req: AuthenticatedRequest, res) => {
+      const invoiceId = Number(req.params.invoiceId);
+      const inv = db
+        .prepare('SELECT id, invoice_number, quote_id, client_id, site_id, title FROM invoices WHERE id = ?')
+        .get(invoiceId) as
+        | {
+            id: number;
+            invoice_number: string;
+            quote_id: number | null;
+            client_id: number;
+            site_id: number | null;
+            title: string;
+          }
+        | undefined;
+      if (!inv) {
+        res.status(404).json({ error: 'Invoice not found.' });
+        return;
+      }
+
+      const invItems = db
+        .prepare('SELECT stock_item_id, description, quantity FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC')
+        .all(invoiceId) as Array<{
+        stock_item_id: number | null;
+        description: string;
+        quantity: number;
+      }>;
+
+      const year = new Date().getFullYear();
+      const now = new Date().toISOString();
+
+      const createdId = runInTransaction(() => {
+        const dnoteNumber = getNextSequentialCode('delivery_notes', 'dnote_number', `DN-${year}-`, 101);
+        const info = db
+          .prepare(
+            `INSERT INTO delivery_notes
+              (dnote_number, client_id, site_id, invoice_id, quote_id, status, delivery_date, dispatched_by, notes, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'Draft', ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            dnoteNumber,
+            inv.client_id,
+            inv.site_id,
+            inv.id,
+            inv.quote_id,
+            now.slice(0, 10),
+            req.user!.name,
+            `Generated from invoice ${inv.invoice_number}${inv.title ? ` — ${inv.title}` : ''}`,
+            req.user!.name,
+            now,
+            now,
+          );
+        const dnId = Number(info.lastInsertRowid);
+        const insertItem = db.prepare(
+          `INSERT INTO delivery_note_items (delivery_note_id, stock_item_id, description, serial_numbers, unit, qty_ordered, qty_delivered, notes)
+           VALUES (?, ?, ?, '', 'unit', ?, ?, '')`,
+        );
+        if (invItems.length > 0) {
+          for (const it of invItems) {
+            insertItem.run(dnId, it.stock_item_id, it.description, Number(it.quantity), Number(it.quantity));
+          }
+        } else {
+          insertItem.run(dnId, null, inv.title || `Delivery for ${inv.invoice_number}`, 1, 1);
+        }
+        return dnId;
+      });
+
+      const created = loadDeliveryNotes('WHERE dn.id = ?', [createdId])[0];
+      logAuditEvent({
+        actor: req.user,
+        action: 'DELIVERY_NOTE_CREATED_FROM_INVOICE',
+        entityType: 'delivery_note',
+        entityId: created.id,
+        entityLabel: created.dnote_number,
+        summary: `Generated delivery note ${created.dnote_number} from invoice ${inv.invoice_number}.`,
+        req,
+      });
+      broadcastEvent('delivery_note:updated', { id: created.id });
+      res.status(201).json({ item: created });
+    },
+  );
+
+  router.patch(
+    '/delivery-notes/:id',
+    requireRoles('Admin', 'Dispatcher', 'Technician'),
+    (req: AuthenticatedRequest, res) => {
+      const id = Number(req.params.id);
+      const existing = db.prepare('SELECT * FROM delivery_notes WHERE id = ?').get(id) as
+        | Record<string, unknown>
+        | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Delivery note not found.' });
+        return;
+      }
+
+      const nextStatus = (req.body?.status || existing.status) as DeliveryNoteStatus;
+      if (!DNOTE_STATUSES.includes(nextStatus)) {
+        res.status(400).json({ error: 'Invalid delivery note status.' });
+        return;
+      }
+
+      let signatureData: string | null =
+        typeof existing.recipient_signature_data === 'string'
+          ? existing.recipient_signature_data
+          : null;
+      let signedAt: string | null =
+        typeof existing.signed_at === 'string' ? existing.signed_at : null;
+      const now = new Date().toISOString();
+
+      if (req.body?.recipient_signature_data !== undefined) {
+        if (req.body.recipient_signature_data === null || req.body.recipient_signature_data === '') {
+          signatureData = null;
+          signedAt = null;
+        } else if (!isValidSignatureDataUrl(req.body.recipient_signature_data)) {
+          res.status(400).json({ error: 'Invalid signature image format.' });
+          return;
+        } else {
+          signatureData = String(req.body.recipient_signature_data).trim();
+          signedAt = now;
+        }
+      }
+
+      db.prepare(
+        `UPDATE delivery_notes
+         SET status = ?, delivery_date = ?, dispatched_by = ?, driver_name = ?, vehicle_reg = ?,
+             recipient_name = ?, recipient_phone = ?, recipient_id_no = ?,
+             recipient_signature_data = ?, signed_at = ?, notes = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(
+        signatureData && req.body?.status === undefined ? 'Signed' : nextStatus,
+        req.body?.delivery_date !== undefined
+          ? String(req.body.delivery_date).trim()
+          : String(existing.delivery_date ?? ''),
+        req.body?.dispatched_by !== undefined
+          ? String(req.body.dispatched_by).trim()
+          : String(existing.dispatched_by ?? ''),
+        req.body?.driver_name !== undefined
+          ? String(req.body.driver_name).trim()
+          : String(existing.driver_name ?? ''),
+        req.body?.vehicle_reg !== undefined
+          ? String(req.body.vehicle_reg).trim()
+          : String(existing.vehicle_reg ?? ''),
+        req.body?.recipient_name !== undefined
+          ? String(req.body.recipient_name).trim()
+          : String(existing.recipient_name ?? ''),
+        req.body?.recipient_phone !== undefined
+          ? String(req.body.recipient_phone).trim()
+          : String(existing.recipient_phone ?? ''),
+        req.body?.recipient_id_no !== undefined
+          ? String(req.body.recipient_id_no).trim()
+          : String(existing.recipient_id_no ?? ''),
+        signatureData,
+        signedAt,
+        req.body?.notes !== undefined ? String(req.body.notes).trim() : String(existing.notes ?? ''),
+        now,
+        id,
+      );
+
+      const updated = loadDeliveryNotes('WHERE dn.id = ?', [id])[0];
+      logAuditEvent({
+        actor: req.user,
+        action: 'DELIVERY_NOTE_UPDATED',
+        entityType: 'delivery_note',
+        entityId: updated.id,
+        entityLabel: updated.dnote_number,
+        summary: `Updated delivery note ${updated.dnote_number} (${updated.status}).`,
+        req,
+      });
+      broadcastEvent('delivery_note:updated', { id: updated.id });
+      res.json({ item: updated });
+    },
+  );
+
+  router.get('/delivery-notes/:id/html', (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    const dn = loadDeliveryNotes('WHERE dn.id = ?', [id])[0];
+    if (!dn) {
+      res.status(404).json({ error: 'Delivery note not found.' });
+      return;
+    }
+    if (req.user?.role === 'Client' && dn.client_id !== req.user.client_id) {
+      res.status(403).json({ error: 'Forbidden: cannot access another client delivery note.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(buildDeliveryNoteHtml(dn));
+  });
+
+  router.post(
+    '/delivery-notes/:id/email',
+    requireRoles('Admin', 'Dispatcher'),
+    async (req: AuthenticatedRequest, res) => {
+      const id = Number(req.params.id);
+      const dn = loadDeliveryNotes('WHERE dn.id = ?', [id])[0];
+      if (!dn) {
+        res.status(404).json({ error: 'Delivery note not found.' });
+        return;
+      }
+      const clientRow = db
+        .prepare('SELECT email, name FROM clients WHERE id = ?')
+        .get(dn.client_id) as { email: string; name: string } | undefined;
+      const recipientEmail = String(req.body?.recipient_email || clientRow?.email || '')
+        .trim()
+        .toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+        res.status(400).json({ error: 'A valid recipient email address is required.' });
+        return;
+      }
+
+      const fromAddress = getNotificationsFromAddress();
+      const html = buildDeliveryNoteHtml(dn);
+      const log = await dispatchTicketNotification({
+        ticketId: null,
+        recipientEmail,
+        recipientName: dn.recipient_name || clientRow?.name || dn.client_name || 'Client',
+        eventType: 'DELIVERY_NOTE_SENT',
+        subject: `Delivery Note ${dn.dnote_number} from ${getAppSettings().company_name || 'Codexict Solutions'}`,
+        bodyText: `Please find Delivery Note ${dn.dnote_number} dated ${dn.delivery_date} for ${dn.client_name || 'your account'}.`,
+        html,
+        fromAddress,
+        replyTo: fromAddress,
+      });
+
+      const now = new Date().toISOString();
+      db.prepare('UPDATE delivery_notes SET emailed_at = ?, updated_at = ? WHERE id = ?').run(
+        now,
+        now,
+        id,
+      );
+      logAuditEvent({
+        actor: req.user,
+        action: 'DELIVERY_NOTE_EMAILED',
+        entityType: 'delivery_note',
+        entityId: dn.id,
+        entityLabel: dn.dnote_number,
+        summary: `Emailed delivery note ${dn.dnote_number} to ${recipientEmail} (${log.delivery_status}).`,
+        req,
+      });
+      res.json({ ok: true, log });
+    },
+  );
+
+  router.delete(
+    '/delivery-notes/:id',
+    requireRoles('Admin'),
+    (req: AuthenticatedRequest, res) => {
+      const id = Number(req.params.id);
+      const existing = db
+        .prepare('SELECT id, dnote_number FROM delivery_notes WHERE id = ?')
+        .get(id) as { id: number; dnote_number: string } | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Delivery note not found.' });
+        return;
+      }
+      db.prepare('DELETE FROM delivery_notes WHERE id = ?').run(id);
+      logAuditEvent({
+        actor: req.user,
+        action: 'DELIVERY_NOTE_DELETED',
+        entityType: 'delivery_note',
+        entityId: existing.id,
+        entityLabel: existing.dnote_number,
+        summary: `Deleted delivery note ${existing.dnote_number}.`,
+        req,
+      });
+      broadcastEvent('delivery_note:updated', { id });
       res.json({ ok: true });
     },
   );

@@ -19,6 +19,7 @@ import {
   ShoppingBag,
   Smartphone,
   Trash2,
+  Truck,
   X,
 } from 'lucide-react';
 import {
@@ -30,6 +31,7 @@ import {
   getWorkspaceCurrency,
 } from '../lib/api.ts';
 import { ClientStatementModal } from './ClientStatementModal.tsx';
+import { DeliveryNotesPanel } from './DeliveryNotesPanel.tsx';
 
 function integerToWords(n: number): string {
   const ones = [
@@ -168,7 +170,8 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
   onOpenPaystackSettings,
   onRefreshAll,
 }) => {
-  const [subTab, setSubTab] = useState<'invoices' | 'quotes' | 'payments'>('invoices');
+  const [subTab, setSubTab] = useState<'invoices' | 'quotes' | 'payments' | 'delivery_notes'>('invoices');
+  const [dnoteRefresh, setDnoteRefresh] = useState(0);
   const [builderMode, setBuilderMode] = useState<'quote' | 'invoice' | null>(null);
   const [printDoc, setPrintDoc] = useState<{
     kind: 'Quote' | 'Invoice';
@@ -1190,6 +1193,17 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
           >
             Payments &amp; Receipts ({payments.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('delivery_notes')}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+              subTab === 'delivery_notes'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Delivery Notes
+          </button>
         </div>
 
         {canManage && (
@@ -1524,6 +1538,27 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
                             <FileText className="h-3.5 w-3.5 text-slate-400" />
                             Client Statement
                           </button>
+                          {canManage && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenInvoiceMenu(null);
+                                void apiFetch(`/delivery-notes/from-invoice/${inv.id}`, {
+                                  method: 'POST',
+                                })
+                                  .then(() => {
+                                    setDnoteRefresh((n) => n + 1);
+                                    setSubTab('delivery_notes');
+                                  })
+                                  .catch(() => {});
+                              }}
+                              className="flex w-full items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                            >
+                              <Truck className="h-3.5 w-3.5 text-slate-400" />
+                              Create DNote
+                            </button>
+                          )}
 
                           {canManage && (
                             <>
@@ -2091,6 +2126,20 @@ export const BillingPaymentsView: React.FC<BillingPaymentsViewProps> = ({
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* Delivery Notes (DNotes) */}
+      {subTab === 'delivery_notes' && (
+        <div className="no-print">
+          <DeliveryNotesPanel
+            user={user}
+            clients={clients}
+            stockItems={stockItems}
+            sites={sites}
+            invoices={invoices}
+            refreshSignal={dnoteRefresh}
+          />
         </div>
       )}
 

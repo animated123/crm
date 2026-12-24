@@ -57,15 +57,19 @@ export function getInboundEmailConfigStatus(): InboundEmailConfigStatus {
       process.env.HELPDESK_IMAP_USER?.trim() &&
       process.env.HELPDESK_IMAP_PASS?.trim(),
   );
+  const rawBase = String(process.env.PUBLIC_APP_URL || 'https://crm.codexict.co.ke')
+    .trim()
+    .replace(/\/+$/, '');
+  const baseUrl = /^https?:\/\//i.test(rawBase) ? rawBase : `https://${rawBase}`;
   return {
     helpdesk_email: getHelpdeskEmailAddress(),
     receiving_domain: getReceivingDomain(),
     imap_configured: imapConfigured,
     webhook_secret_configured: Boolean(process.env.HELPDESK_INBOUND_SECRET?.trim()),
-    webhook_url: '/api/webhooks/inbound-email',
+    webhook_url: `${baseUrl}/api/webhooks/inbound-email`,
     resend_api_configured: Boolean(process.env.RESEND_API_KEY?.trim()),
     resend_webhook_configured: Boolean(process.env.RESEND_WEBHOOK_SECRET?.trim()),
-    resend_webhook_url: '/api/webhooks/resend-inbound',
+    resend_webhook_url: `${baseUrl}/api/webhooks/resend-inbound`,
     last_polled_at: lastPolledAt,
     last_poll_error: lastPollError,
   };

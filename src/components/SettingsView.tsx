@@ -656,8 +656,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
 
 
-  const webhookEndpoint = `${typeof window !== 'undefined' ? window.location.origin : ''}${status?.resend_webhook_url || '/api/webhooks/resend-inbound'}`;
-  const paystackWebhookEndpoint = `${typeof window !== 'undefined' ? window.location.origin : ''}${status?.paystack_webhook_url || '/api/payments/paystack/webhook'}`;
+  const rawInboundWebhook = status?.resend_webhook_url || 'https://crm.codexict.co.ke/api/webhooks/resend-inbound';
+  const webhookEndpoint = /^https?:\/\//i.test(rawInboundWebhook)
+    ? rawInboundWebhook
+    : `https://crm.codexict.co.ke${rawInboundWebhook.startsWith('/') ? '' : '/'}${rawInboundWebhook}`;
+  const rawPaystackWebhook = status?.paystack_webhook_url || '/api/payments/paystack/webhook';
+  const paystackWebhookEndpoint = /^https?:\/\//i.test(rawPaystackWebhook)
+    ? rawPaystackWebhook
+    : `${typeof window !== 'undefined' ? window.location.origin : ''}${rawPaystackWebhook}`;
 
   const filteredUsers = users.filter((u) => {
     const q = userSearch.trim().toLowerCase();
